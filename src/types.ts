@@ -1,0 +1,351 @@
+import { z } from "zod";
+
+export const VerdictStatusSchema = z.enum(["PASS", "REVISE", "REJECT"]);
+export type VerdictStatus = z.infer<typeof VerdictStatusSchema>;
+
+export const SeveritySchema = z.enum(["severe", "medium", "mild"]);
+export type Severity = z.infer<typeof SeveritySchema>;
+
+export const ProviderNameSchema = z.enum(["agy", "gemini"]);
+export type ProviderName = z.infer<typeof ProviderNameSchema>;
+
+export interface RubricProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly genreHints: readonly string[];
+  readonly weights: {
+    readonly retention: number;
+    readonly logic: number;
+    readonly prose: number;
+    readonly craftL1: number;
+  };
+  readonly thresholds: {
+    readonly passOverall: number;
+    readonly reviseOverall: number;
+    readonly minDimensionForPass: number;
+    readonly minDimensionForRevise: number;
+    readonly maxSevereIssuesForPass: number;
+    readonly maxNoAiScoreForPass: number;
+    readonly maxNoAiScoreForRevise: number;
+    readonly maxCrossRepeatRatio: number;
+  };
+  readonly wordCount: {
+    readonly min: number;
+    readonly target: number;
+    readonly max: number;
+  };
+  readonly readability: {
+    readonly maxParagraphChars: number;
+    readonly maxLongParagraphRatio: number;
+    readonly minDialogueRatio: number;
+    readonly maxDialogueRatio: number;
+  };
+  readonly genreGuidance: string;
+}
+
+export interface NoAiLexicon {
+  readonly version: string;
+  readonly cliches: readonly string[];
+  readonly stockWords: readonly string[];
+  readonly emotionTelling: readonly string[];
+  readonly defaultActionWords: readonly string[];
+  readonly endingPreachPatterns: readonly string[];
+  readonly templatePatterns: readonly string[];
+  readonly dialogueModalParticles: readonly string[];
+  readonly dialogueManualPatterns: readonly string[];
+  readonly defaultForbiddenTerms: readonly string[];
+}
+
+export interface ChapterMeta {
+  readonly bookId?: string;
+  readonly bookTitle?: string;
+  readonly genre?: string;
+  readonly platform?: string;
+  readonly chapterNumber?: number;
+  readonly chapterTitle: string;
+  readonly sourcePath: string;
+  readonly wordCountMin?: number;
+  readonly wordCountTarget?: number;
+  readonly wordCountMax?: number;
+}
+
+export interface PreviousChapterSnippet {
+  readonly chapterNumber: number;
+  readonly title: string;
+  readonly content: string;
+}
+
+export interface BookStoryContext {
+  readonly previousSummaries: readonly string[];
+  readonly currentState?: string;
+  readonly pendingHooks?: string;
+  readonly bookRules?: string;
+  readonly styleGuide?: string;
+  readonly roleCards?: string;
+  readonly previousChapters: readonly PreviousChapterSnippet[];
+}
+
+export interface LoadedChapter {
+  readonly meta: ChapterMeta;
+  readonly content: string;
+  readonly storyContext?: BookStoryContext;
+  readonly adapter: "inkos" | "standalone";
+}
+
+export interface L1Issue {
+  readonly code: string;
+  readonly category: "readability" | "noai" | "repetition" | "rules";
+  readonly severity: Severity;
+  readonly message: string;
+  readonly quote?: string;
+  readonly suggestion?: string;
+}
+
+export interface ReadabilityMetrics {
+  readonly zhCharCount: number;
+  readonly nonWhitespaceChars: number;
+  readonly paragraphCount: number;
+  readonly sentenceCount: number;
+  readonly avgParagraphChars: number;
+  readonly maxParagraphChars: number;
+  readonly longParagraphCount: number;
+  readonly longParagraphRatio: number;
+  readonly paragraphLengthStdDev: number;
+  readonly avgSentenceChars: number;
+  readonly sentenceLengthStdDev: number;
+  readonly dialogueCharCount: number;
+  readonly dialogueRatio: number;
+  readonly openingHasSignal: boolean;
+  readonly endingLooksClosed: boolean;
+}
+
+export interface NoAiDimensionScore {
+  readonly score: number;
+  readonly hits: readonly string[];
+  readonly detail: string;
+}
+
+export interface NoAiMetrics {
+  readonly totalScore: number; // 0-100, higher means more AI-flavored
+  readonly level: "清爽" | "轻微" | "明显" | "严重";
+  readonly dimensions: {
+    readonly cliche: NoAiDimensionScore;
+    readonly stock: NoAiDimensionScore;
+    readonly emotion: NoAiDimensionScore;
+    readonly template: NoAiDimensionScore;
+    readonly structure: NoAiDimensionScore;
+    readonly dilution: NoAiDimensionScore;
+    readonly formula: NoAiDimensionScore;
+    readonly defaultword: NoAiDimensionScore;
+    readonly dialogueMechanical: NoAiDimensionScore;
+  };
+}
+
+export interface RepetitionMetrics {
+  readonly intraRepeatRatio: number;
+  readonly crossRepeatRatio: number;
+  readonly repeatedSamples: readonly string[];
+  readonly maxParagraphBigramJaccard: number;
+}
+
+export interface RulesMetrics {
+  readonly forbiddenHits: readonly string[];
+  readonly placeholderHits: readonly string[];
+  readonly truncatedEnding: boolean;
+}
+
+export interface L1Report {
+  readonly score: number; // 0-10 normalized craft score
+  readonly readability: ReadabilityMetrics;
+  readonly noai: NoAiMetrics;
+  readonly repetition: RepetitionMetrics;
+  readonly rules: RulesMetrics;
+  readonly issues: readonly L1Issue[];
+}
+
+export interface EvidenceIssue {
+  readonly severity: Severity;
+  readonly title: string;
+  readonly quote: string;
+  readonly quoteVerified?: boolean;
+  readonly explanation: string;
+  readonly fixSuggestion: string;
+}
+
+export interface RetentionPassResult {
+  readonly scores: {
+    readonly openingHook: number;
+    readonly midProgression: number;
+    readonly climaxAndPayoff: number;
+    readonly cliffhanger: number;
+    readonly overall: number;
+  };
+  readonly summary: string;
+  readonly strengths: readonly string[];
+  readonly dropOffRisks: readonly EvidenceIssue[];
+}
+
+export interface LogicPassResult {
+  readonly scores: {
+    readonly causality: number;
+    readonly characterMotivation: number;
+    readonly worldAndContinuity: number;
+    readonly intelligenceConsistency: number;
+    readonly overall: number;
+  };
+  readonly summary: string;
+  readonly verifiedFactsChecked: readonly string[];
+  readonly issues: readonly EvidenceIssue[];
+}
+
+export interface ProsePassResult {
+  readonly scores: {
+    readonly visualShowing: number;
+    readonly dialogueVividness: number;
+    readonly rhythmAndFlow: number;
+    readonly antiSlopAuthenticity: number;
+    readonly overall: number;
+  };
+  readonly styleTags: readonly string[];
+  readonly summary: string;
+  readonly standoutLines: readonly string[];
+  readonly issues: readonly EvidenceIssue[];
+}
+
+export interface EditorialVerdictPassResult {
+  readonly summary: string;
+  readonly readerExpectationNextChapter: string;
+  readonly topFixes: readonly {
+    readonly priority: number;
+    readonly dimension: "retention" | "logic" | "prose" | "l1";
+    readonly severity: Severity;
+    readonly title: string;
+    readonly quote: string;
+    readonly quoteVerified?: boolean;
+    readonly action: string;
+  }[];
+  readonly preserveHighlights: readonly {
+    readonly quote: string;
+    readonly quoteVerified?: boolean;
+    readonly reason: string;
+  }[];
+}
+
+export interface LlmUsage {
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly cacheReadTokens: number;
+  readonly durationMs: number;
+  readonly model: string;
+  readonly provider: ProviderName;
+}
+
+export interface L2Report {
+  readonly retention: RetentionPassResult;
+  readonly logic: LogicPassResult;
+  readonly prose: ProsePassResult;
+  readonly editorial: EditorialVerdictPassResult;
+  readonly evidenceStats: {
+    readonly totalCitations: number;
+    readonly verifiedCitations: number;
+    readonly verificationRate: number;
+  };
+  readonly usageByPass: Readonly<Record<string, LlmUsage>>;
+  readonly totalUsage: {
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly totalTokens: number;
+    readonly durationMs: number;
+  };
+}
+
+export interface FinalVerdict {
+  readonly status: VerdictStatus;
+  readonly exitCode: 0 | 2 | 3;
+  readonly overallScore: number;
+  readonly dimensions: {
+    readonly retention?: number;
+    readonly logic?: number;
+    readonly prose?: number;
+    readonly craftL1: number;
+  };
+  readonly severeIssueCount: number;
+  readonly mediumIssueCount: number;
+  readonly mildIssueCount: number;
+  readonly reasons: readonly string[];
+}
+
+export interface ChapterEvaluationResult {
+  readonly runId: string;
+  readonly createdAt: string;
+  readonly mode: "full" | "l1-only";
+  readonly profileId: string;
+  readonly profileName: string;
+  readonly chapter: ChapterMeta;
+  readonly l1: L1Report;
+  readonly l2?: L2Report;
+  readonly verdict: FinalVerdict;
+}
+
+export interface BlindRoundResult {
+  readonly order: "V1_FIRST" | "V2_FIRST";
+  readonly winnerSlot: "A" | "B" | "TIE";
+  readonly winnerVersion: "V1" | "V2" | "TIE";
+  readonly retentionWinner: "V1" | "V2" | "TIE";
+  readonly logicWinner: "V1" | "V2" | "TIE";
+  readonly proseWinner: "V1" | "V2" | "TIE";
+  readonly reasoning: string;
+  readonly v1Strengths: readonly string[];
+  readonly v2Strengths: readonly string[];
+  readonly usage: LlmUsage;
+}
+
+export interface BlindCompareResult {
+  readonly runId: string;
+  readonly createdAt: string;
+  readonly profileId: string;
+  readonly v1Label: string;
+  readonly v2Label: string;
+  readonly v1L1: L1Report;
+  readonly v2L1: L1Report;
+  readonly rounds: readonly [BlindRoundResult, BlindRoundResult];
+  readonly finalWinner: "V1" | "V2" | "TIE" | "INCONSISTENT";
+  readonly consistentAcrossOrders: boolean;
+  readonly summary: string;
+  readonly totalUsage: {
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly totalTokens: number;
+    readonly durationMs: number;
+  };
+}
+
+export interface BookEvaluationResult {
+  readonly runId: string;
+  readonly createdAt: string;
+  readonly mode: "full" | "l1-only";
+  readonly profileId: string;
+  readonly bookId: string;
+  readonly bookTitle: string;
+  readonly chapterCount: number;
+  readonly passCount: number;
+  readonly reviseCount: number;
+  readonly rejectCount: number;
+  readonly averages: {
+    readonly overall: number;
+    readonly craftL1: number;
+    readonly retention?: number;
+    readonly logic?: number;
+    readonly prose?: number;
+    readonly noaiScore: number;
+    readonly zhCharCount: number;
+  };
+  readonly chapters: readonly ChapterEvaluationResult[];
+  readonly topRecurringIssues: readonly {
+    readonly label: string;
+    readonly count: number;
+    readonly chapters: readonly number[];
+  }[];
+}

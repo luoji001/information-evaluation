@@ -1,0 +1,34 @@
+{
+  "id": "tomato-lishi",
+  "name": "番茄历史架空爽文",
+  "description": "面向番茄平台历史架空/权谋/种田爽文：重点把控黄金开头、爽点兑现节奏、古今违和感与人物智商。",
+  "genreHints": ["历史", "架空", "古代", "县令", "权谋", "爽文", "科举", "朝堂"],
+  "weights": {
+    "retention": 0.40,
+    "logic": 0.28,
+    "prose": 0.22,
+    "craftL1": 0.10
+  },
+  "thresholds": {
+    "passOverall": 7.3,
+    "reviseOverall": 5.6,
+    "minDimensionForPass": 6.0,
+    "minDimensionForRevise": 4.2,
+    "maxSevereIssuesForPass": 0,
+    "maxNoAiScoreForPass": 42,
+    "maxNoAiScoreForRevise": 65,
+    "maxCrossRepeatRatio": 0.07
+  },
+  "wordCount": {
+    "min": 2200,
+    "target": 3000,
+    "max": 3800
+  },
+  "readability": {
+    "maxParagraphChars": 220,
+    "maxLongParagraphRatio": 0.15,
+    "minDialogueRatio": 0.16,
+    "maxDialogueRatio": 0.72
+  },
+  "genreGuidance": "按番茄历史架空高追读标准审查：1) 前 300 字必须直接亮冲突/困境/筹码，切忌冗长官制科普或风景铺垫；2) 计谋、破局、打脸或利益兑现必须有扎实的博弈铺垫与可见回报，反派不能降智送人头；3) 语言要有古风烟火气与市井/官场分寸感，严查现代网语或翻译腔出戏；4) 章末必须卡在利益反转、新危机或大场面揭幕前。"
+}

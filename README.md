@@ -1,0 +1,86 @@
+# information-evaluation
+
+独立第三方中文连载小说评测 Harness（纯 CLI，无 Web 端），用于从**读者追读吸引力、逻辑与长篇连续性、文采与深层去 AI 味、客观可读性**四个维度验收小说单章与整书质量，并支持改稿前后正反双序盲评。
+
+- **技术栈**：Node.js >= 22 / TypeScript / pnpm / Zod / Vitest
+- **默认裁判通道**：本机已登录的 `agy` CLI（与 `information-novle-harness/novels/inkos.json` 一致，默认模型 `gemini-4-neon-high`），同时内置 `--provider gemini` 直连 Google Gemini 原生 REST API。
+- **双输入适配**：既可直接读取 InkOS `works/<bookId>/source/`（自动加载前情摘要、前置状态快照、角色卡、伏笔清单、书规与 `.versions/` 历史修订），也支持任意独立 `.md/.txt` 单章或章节目录。
+
+---
+
+## 快速开始
+
+```bash
+pnpm install
+cp .env.example .env   # 默认 agy 通道无需额外填 API Key；切 gemini REST 时填 GEMINI_API_KEY
+```
+
+### 1. 查看本地可用书籍 / 模型 / 题材档位
+
+```bash
+pnpm eval books
+pnpm eval models
+pnpm eval profiles
+```
+
+### 2. 单章质量验收
+
+```bash
+# 仅跑 L1 确定性代码机审（0 Token，秒出结果）
+pnpm eval chapter --book 高墙与蜂群 --chapter 5 --l1-only
+
+# 完整评测（L1 机审 + L2 四 Pass 独立深评 + 证据核实 + 门禁裁决）
+pnpm eval chapter --book 高墙与蜂群 --chapter 5
+
+# 评测任意独立文件
+pnpm eval chapter --file ./draft.md --profile tomato-scifi
+
+# 临时切模型或切 Google Gemini 原生 API
+pnpm eval chapter --book 大景第一县令 --chapter 1 --model gemini-4-neon-medium
+pnpm eval chapter --book 大景第一县令 --chapter 1 --provider gemini --model gemini-2.5-pro
+```
+
+### 3. 改稿前后双盲对比（AB + BA 消除位置偏置）
+
+```bash
+# 自动对比 InkOS 章节的最近历史修订快照（V1）与当前定稿（V2）
+pnpm eval compare --book 高墙与蜂群 --chapter 1
+
+# 手动指定两个文件对比
+pnpm eval compare --v1 ./v1.md --v2 ./v2.md --profile tomato-lishi
+```
+
+### 4. 整书/区间批量体检
+
+```bash
+pnpm eval book --book 高墙与蜂群 --from 1 --to 5 --l1-only
+pnpm eval book --book 高墙与蜂群 --from 1 --to 5
+```
+
+---
+
+## 评测架构与门禁退出码
+
+1. **L1 确定性代码机审（0 Token）**：字数窗、手机端段落墙、对话占比、九维去 AI 味（含对白机械度）、章内/跨章 8-gram 复读注水、占位符/截断/脱敏禁词扫描。
+2. **L2 四 Pass 独立裁判（写评分离 + 原文引用强校验）**：
+   - `Pass 1`：读者追读吸引力（开篇前 300 字 Hook / 中段推进 / 爽点波峰 / 末 200 字断章钩子 / 劝退风险）
+   - `Pass 2`：逻辑与长篇连续性（章内因果 / 人物动机 / 跨章设定状态核查 / 智商在线度）
+   - `Pass 3`：文采与深层去 AI 味（画面感 Showing vs Telling / 对白鲜活度 / 节奏张力 / 反结构性 AI 味）
+   - `Pass 4`：总编裁决（Top 1–3 必改处方 + 必须保留的亮点清单）
+   - 所有模型引用的 `quote` 均经代码回溯校验原文，标注 `quoteVerified`，杜绝幻觉指控。
+3. **产物落盘**：每次运行自动保存至 `runs/<runId>/result.json` 与 `runs/<runId>/report.md`。
+4. **门禁退出码（`eval chapter`）**：
+   - `0` = `PASS`
+   - `2` = `REVISE`
+   - `3` = `REJECT`
+   - `1` = 运行异常
+
+---
+
+## 开发与测试
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+```
