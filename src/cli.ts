@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { basename, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import {
   listInkosBooks,
   listInkosChapterRevisions,
@@ -20,10 +21,15 @@ import {
 import { createLlmClient } from "./llm/factory.js";
 import { evaluateBook } from "./pipeline/evaluate-book.js";
 import { evaluateChapter } from "./pipeline/evaluate-chapter.js";
+import {
+  syncBookEvaluationToInkos,
+  syncChapterEvaluationToInkos,
+  syncCompareEvaluationToInkos,
+} from "./reporters/inkos-sync.js";
 import { renderBookMarkdown, renderChapterMarkdown, renderCompareMarkdown } from "./reporters/markdown.js";
 import { renderBookTerminal, renderChapterTerminal, renderCompareTerminal } from "./reporters/terminal.js";
 import { writeRunArtifacts } from "./reporters/writer.js";
-import type { LoadedChapter, ProviderName } from "./types.js";
+import type { BookEvaluationResult, ChapterEvaluationResult, LoadedChapter, ProviderName } from "./types.js";
 
 interface ParsedFlags {
   readonly positionals: string[];
@@ -102,6 +108,7 @@ function printHelp(): void {
   chapter     单章质量验收（L1确定性机审 + L2四Pass深度裁判：追读/逻辑/文采/总编裁决）
   compare     改稿前后正反双序盲评（AB + BA，防越改越平）
   book        整书/区间批量体检与高频通病汇总
+  sync        将已落盘的 runs/<runId>/result.json 同步到 InkOS .inkos/evaluations/<bookId>/
   models      查看当前裁判通道（默认本地 agy CLI）可用模型列表
   profiles    查看内置题材 Rubric 档位
   books       列出 InkOS 工作区中可评测的书籍与章数
@@ -122,7 +129,9 @@ function printHelp(): void {
   --model <slug>       覆盖默认裁判模型（如 gemini-4-neon-high / gemini-4-neon-medium / gemini-2.5-pro）
   --concurrency <n>    L2 Pass 1-3 并发度（agy 默认 1，gemini 默认 3）
   --out-dir <dir>      自定义报告落盘目录（默认 ./runs）
-  --no-save            不落盘 result.json / report.md
+  --no-save            不落盘 result.json / report.md（同时跳过 InkOS 同步）
+  --no-sync            仅落盘到 ./runs，不同步写入 <inkosDir>/.inkos/evaluations/<bookId>/
+  --run <runId>        指定 runs/ 下的已有 runId（用于 sync 命令）
   --json               在 stdout 直接输出纯 JSON（便于脚本/门禁集成）
 
 示例:
@@ -141,6 +150,8 @@ async function cmdChapter(flags: Record<string, string | boolean>): Promise<void
   const l1Only = boolFlag(flags, "l1-only");
   const jsonOnly = boolFlag(flags, "json");
   const noSave = boolFlag(flags, "no-save");
+  const noSync = boolFlag(flags, "no-sync");
+  const inkosDir = book ? resolveDefaultInkosDir(flags) : undefined;
 
   let loaded: LoadedChapter;
   if (file) {
@@ -153,9 +164,9 @@ async function cmdChapter(flags: Record<string, string | boolean>): Promise<void
       chapterNumber: chapterNum,
       previousFiles,
     });
-  } else if (book && chapterNum !== undefined) {
+  } else if (book && chapterNum !== undefined && inkosDir) {
     loaded = loadInkosChapter({
-      inkosDir: resolveDefaultInkosDir(flags),
+      inkosDir,
       bookId: book,
       chapterNumber: chapterNum,
     });
@@ -195,10 +206,22 @@ async function cmdChapter(flags: Record<string, string | boolean>): Promise<void
         outDir: strFlag(flags, "out-dir"),
       });
 
+  const synced =
+    !noSave && !noSync && book && inkosDir
+      ? syncChapterEvaluationToInkos({
+          inkosDir,
+          bookId: book,
+          result,
+        })
+      : undefined;
+
   if (jsonOnly) {
     console.log(JSON.stringify(result, null, 2));
   } else {
-    console.log(renderChapterTerminal(result, saved?.dir));
+    const destNote = [saved?.dir, synced ? `InkOS同步: ${synced.reviseBriefPath}` : undefined]
+      .filter(Boolean)
+      .join(" | ");
+    console.log(renderChapterTerminal(result, destNote || undefined));
   }
 
   process.exitCode = result.verdict.exitCode;
@@ -211,6 +234,8 @@ async function cmdCompare(flags: Record<string, string | boolean>): Promise<void
   const chapterNum = numFlag(flags, "chapter");
   const jsonOnly = boolFlag(flags, "json");
   const noSave = boolFlag(flags, "no-save");
+  const noSync = boolFlag(flags, "no-sync");
+  const inkosDir = book ? resolveDefaultInkosDir(flags) : undefined;
 
   let v1: LoadedChapter;
   let v2: LoadedChapter;
@@ -222,8 +247,7 @@ async function cmdCompare(flags: Record<string, string | boolean>): Promise<void
     v2 = loadStandaloneFile({ filePath: v2Path, genre: strFlag(flags, "genre") });
     v1Label = basename(v1Path);
     v2Label = basename(v2Path);
-  } else if (book && chapterNum !== undefined) {
-    const inkosDir = resolveDefaultInkosDir(flags);
+  } else if (book && chapterNum !== undefined && inkosDir) {
     const sourceDir = resolveInkosWorkSourceDir(inkosDir, book);
     const revisions = listInkosChapterRevisions(sourceDir, chapterNum);
     if (revisions.length === 0) {
@@ -275,10 +299,23 @@ async function cmdCompare(flags: Record<string, string | boolean>): Promise<void
         outDir: strFlag(flags, "out-dir"),
       });
 
+  const synced =
+    !noSave && !noSync && book && inkosDir && chapterNum !== undefined
+      ? syncCompareEvaluationToInkos({
+          inkosDir,
+          bookId: book,
+          chapterNumber: chapterNum,
+          result,
+        })
+      : undefined;
+
   if (jsonOnly) {
     console.log(JSON.stringify(result, null, 2));
   } else {
-    console.log(renderCompareTerminal(result, saved?.dir));
+    const destNote = [saved?.dir, synced ? `InkOS同步: ${synced.mdPath}` : undefined]
+      .filter(Boolean)
+      .join(" | ");
+    console.log(renderCompareTerminal(result, destNote || undefined));
   }
 
   if (result.finalWinner === "V1") process.exitCode = 2;
@@ -292,14 +329,15 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
   const l1Only = boolFlag(flags, "l1-only");
   const jsonOnly = boolFlag(flags, "json");
   const noSave = boolFlag(flags, "no-save");
+  const noSync = boolFlag(flags, "no-sync");
+  const inkosDir = book ? resolveDefaultInkosDir(flags) : undefined;
 
   let chapters: LoadedChapter[] = [];
   let bookId = "";
   let bookTitle = "";
   let genreHint: string | undefined = strFlag(flags, "genre");
 
-  if (book) {
-    const inkosDir = resolveDefaultInkosDir(flags);
+  if (book && inkosDir) {
     const sourceDir = resolveInkosWorkSourceDir(inkosDir, book);
     const refs = listInkosChapters(sourceDir).filter((c) => c.number >= fromNum && c.number <= toNum);
     if (refs.length === 0) {
@@ -364,11 +402,61 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
         outDir: strFlag(flags, "out-dir"),
       });
 
+  const synced =
+    !noSave && !noSync && book && inkosDir
+      ? syncBookEvaluationToInkos({
+          inkosDir,
+          bookId: book,
+          result,
+        })
+      : undefined;
+
   if (jsonOnly) {
     console.log(JSON.stringify(result, null, 2));
   } else {
-    console.log(renderBookTerminal(result, saved?.dir));
+    const destNote = [saved?.dir, synced ? `InkOS同步: ${synced.baseDir}` : undefined]
+      .filter(Boolean)
+      .join(" | ");
+    console.log(renderBookTerminal(result, destNote || undefined));
   }
+}
+
+function cmdSync(flags: Record<string, string | boolean>): void {
+  const runId = strFlag(flags, "run");
+  if (!runId) {
+    throw new Error("请提供 --run <runId>（位于 ./runs/<runId>/result.json）");
+  }
+  const baseRunsDir = strFlag(flags, "out-dir") ? resolve(strFlag(flags, "out-dir")!) : join(REPO_ROOT, "runs");
+  const jsonPath = join(baseRunsDir, runId, "result.json");
+  if (!existsSync(jsonPath)) {
+    throw new Error(`找不到评测结果文件: ${jsonPath}`);
+  }
+  const parsed = JSON.parse(readFileSync(jsonPath, "utf-8")) as BookEvaluationResult | ChapterEvaluationResult;
+  const inkosDir = resolveDefaultInkosDir(flags);
+
+  if ("chapters" in parsed && Array.isArray(parsed.chapters)) {
+    const bookId = strFlag(flags, "book") ?? parsed.bookId;
+    if (!bookId) throw new Error("无法识别 bookId，请通过 --book <bookId> 指定");
+    const synced = syncBookEvaluationToInkos({ inkosDir, bookId, result: parsed });
+    console.log(`已同步整书评测 (${synced.chapterCount} 章) -> ${synced.baseDir}`);
+    console.log(`  - ${synced.bookJsonPath}`);
+    console.log(`  - ${synced.bookMdPath}`);
+    console.log(`  - ${join(synced.baseDir, "chapters/<000N>.{json,md,revise-brief.md}")}`);
+    return;
+  }
+
+  if ("chapter" in parsed && parsed.chapter) {
+    const bookId = strFlag(flags, "book") ?? parsed.chapter.bookId;
+    if (!bookId) throw new Error("无法识别 bookId，请通过 --book <bookId> 指定");
+    const synced = syncChapterEvaluationToInkos({ inkosDir, bookId, result: parsed });
+    console.log(`已同步单章评测 -> ${synced.baseDir}`);
+    console.log(`  - ${synced.jsonPath}`);
+    console.log(`  - ${synced.mdPath}`);
+    console.log(`  - ${synced.reviseBriefPath}`);
+    return;
+  }
+
+  throw new Error(`暂不支持同步该类型的 result.json: ${jsonPath}`);
 }
 
 async function cmdModels(flags: Record<string, string | boolean>): Promise<void> {
@@ -422,6 +510,7 @@ async function main(): Promise<void> {
   if (cmd === "chapter") await cmdChapter(flags);
   else if (cmd === "compare") await cmdCompare(flags);
   else if (cmd === "book") await cmdBook(flags);
+  else if (cmd === "sync") cmdSync(flags);
   else if (cmd === "models") await cmdModels(flags);
   else if (cmd === "profiles") cmdProfiles();
   else if (cmd === "books") cmdBooks(flags);

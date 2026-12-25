@@ -169,6 +169,67 @@ export function renderChapterMarkdown(result: ChapterEvaluationResult): string {
   return lines.join("\n") + "\n";
 }
 
+export function renderChapterReviseBriefMarkdown(result: ChapterEvaluationResult): string {
+  const { chapter, l1, l2, verdict } = result;
+  const chHeading = formatChapterHeading(chapter.bookTitle, chapter.chapterNumber, chapter.chapterTitle);
+  const wordRange =
+    chapter.wordCountMin && chapter.wordCountMax
+      ? `${chapter.wordCountMin}–${chapter.wordCountMax} 字`
+      : chapter.wordCountTarget
+        ? `目标 ${chapter.wordCountTarget} 字`
+        : "按题材默认字数窗";
+
+  const lines: string[] = [
+    `# 改稿任务单 — ${chHeading}`,
+    "",
+    `- **来源 Run ID**: \`${result.runId}\`（${result.createdAt}）`,
+    `- **门禁结论**: **${verdict.status}**（综合分 **${verdict.overallScore}/10** ｜ 追读 ${verdict.dimensions.retention ?? "-"} ｜ 逻辑 ${verdict.dimensions.logic ?? "-"} ｜ 文采 ${verdict.dimensions.prose ?? "-"} ｜ L1 ${verdict.dimensions.craftL1}）`,
+    `- **当前字数**: ${l1.readability.zhCharCount} 字（要求：${wordRange}；结构性 AI 味：${l1.noai.totalScore}/100 ${l1.noai.level}）`,
+    `- **门禁判定依据**: ${verdict.reasons.join("；")}`,
+    "",
+  ];
+
+  if (l2) {
+    lines.push("## 一、总编核心诊断", "", l2.editorial.summary, "");
+    lines.push("## 二、最高优先级必改项（严格按顺序修改）", "");
+    if (l2.editorial.topFixes.length === 0) {
+      lines.push("- 无必须阻塞修改项。");
+    } else {
+      for (const fix of [...l2.editorial.topFixes].sort((a, b) => a.priority - b.priority)) {
+        lines.push(`${fix.priority}. **${severityBadge(fix.severity)} [${fix.dimension}] ${fix.title}**`);
+        lines.push(`   - 定位原文：「${fix.quote}」`);
+        lines.push(`   - 具体改法：${fix.action}`);
+      }
+    }
+    lines.push("");
+  }
+
+  const hardL1Issues = l1.issues.filter((i) => i.severity === "severe" || i.severity === "medium");
+  if (hardL1Issues.length > 0) {
+    lines.push("## 三、L1 硬门禁必须满足项", "");
+    for (const iss of hardL1Issues) {
+      lines.push(`- **${severityBadge(iss.severity)} \`${iss.code}\`**：${iss.message}`);
+      if (iss.quote) lines.push(`  - 命中：「${iss.quote}」`);
+      if (iss.suggestion) lines.push(`  - 要求：${iss.suggestion}`);
+    }
+    lines.push("");
+  }
+
+  if (l2 && l2.editorial.preserveHighlights.length > 0) {
+    lines.push("## 四、改稿红线：必须原味保留的亮点（禁止磨平或删改）", "");
+    for (const hl of l2.editorial.preserveHighlights) {
+      lines.push(`- 「${hl.quote}」 — ${hl.reason}`);
+    }
+    lines.push("");
+  }
+
+  if (l2) {
+    lines.push("## 五、章末需承接的读者期待", "", l2.editorial.readerExpectationNextChapter, "");
+  }
+
+  return lines.join("\n") + "\n";
+}
+
 export function renderCompareMarkdown(result: BlindCompareResult): string {
   const [r1, r2] = result.rounds;
   const lines: string[] = [

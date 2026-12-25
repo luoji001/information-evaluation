@@ -68,7 +68,14 @@ pnpm eval book --book 高墙与蜂群 --from 1 --to 5
    - `Pass 3`：文采与深层去 AI 味（画面感 Showing vs Telling / 对白鲜活度 / 节奏张力 / 反结构性 AI 味）
    - `Pass 4`：总编裁决（Top 1–3 必改处方 + 必须保留的亮点清单）
    - 所有模型引用的 `quote` 均经代码回溯校验原文，标注 `quoteVerified`，杜绝幻觉指控。
-3. **产物落盘**：每次运行自动保存至 `runs/<runId>/result.json` 与 `runs/<runId>/report.md`。
+3. **双份落盘（历史归档 + InkOS 写作侧固定出口）**：
+   - 历史归档：每次运行自动保存至 `runs/<runId>/result.json` 与 `runs/<runId>/report.md`。
+   - 写作侧固定同步出口（评测 InkOS `--book` 时默认开启，可用 `--no-sync` 关闭）：同步镜像到 `<inkosDir>/.inkos/evaluations/<bookId>/`（已被 `.gitignore` 忽略，不触碰 `works/<bookId>/source/` 版本追踪），包含：
+     - `book-latest.json` / `book-latest.md`（整书最新结果）
+     - `chapters/<000N>.json` / `<000N>.md`（每章最新完整验收）
+     - `chapters/<000N>.revise-brief.md`（专供 `inkos revise` / 写作 Agent 直接读取的精简改稿单：门禁结论 + Top 必改项 + L1 硬门槛 + 必须保留的亮点）
+     - `comparisons/<000N>-latest.{json,md}`（双盲改稿对比最新结果）
+   - 已有历史 run 也可随时补同步：`pnpm eval sync --run <runId>`。
 4. **门禁退出码（`eval chapter`）**：
    - `0` = `PASS`
    - `2` = `REVISE`
