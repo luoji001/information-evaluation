@@ -30,9 +30,9 @@ export function analyzeRepetition(
   }
   const intraRepeatRatio = shingles.length > 0 ? duplicatePositions / shingles.length : 0;
 
-  // Cross-chapter overlap against recent chapters
+  // Cross-chapter overlap against recent 3 chapters (preserve calibrated 8-gram window even if adapter loads more)
   const prevShingleSet = new Set<string>();
-  for (const prev of previousChapters) {
+  for (const prev of previousChapters.slice(-3)) {
     for (const s of buildCharShingles(prev.content, 8)) {
       prevShingleSet.add(s);
     }

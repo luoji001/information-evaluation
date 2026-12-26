@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import type { NoAiLexicon, ProviderName, RubricProfile } from "../types.js";
+import type { FatigueLexicon, NoAiLexicon, ProviderName, RubricProfile } from "../types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, "../..");
@@ -52,7 +52,34 @@ const RubricProfileSchema = z.object({
     minDialogueRatio: z.number().min(0).max(1),
     maxDialogueRatio: z.number().min(0).max(1),
   }),
+  arcThresholds: z
+    .object({
+      windowChapters: z.number().int().min(2).max(20),
+      motifChapterHitThreshold: z.number().int().min(2).max(20),
+      roleStarvationChapters: z.number().int().min(2).max(30),
+      hookStallChapters: z.number().int().min(2).max(30),
+      minFreshnessForPass: z.number().min(0).max(10),
+    })
+    .optional(),
+  preserveStrengths: z.array(z.string()).optional(),
   genreGuidance: z.string(),
+});
+
+const FatigueLexiconSchema = z.object({
+  version: z.string(),
+  motifClusters: z.array(
+    z.object({
+      id: z.string().min(1),
+      label: z.string().min(1),
+      patterns: z.array(z.string().min(1)),
+      maxChaptersInWindow: z.number().int().min(1),
+      cooldownAdvice: z.string().min(1),
+    }),
+  ),
+  highTensionSignals: z.array(z.string()),
+  breathingSignals: z.array(z.string()),
+  dynamicStopwords: z.array(z.string()),
+  domainKeepWords: z.array(z.string()).optional(),
 });
 
 const NoAiLexiconSchema = z.object({
@@ -111,6 +138,12 @@ export function loadNoAiLexicon(customPath?: string): NoAiLexicon {
   return NoAiLexiconSchema.parse(raw);
 }
 
+export function loadFatigueLexicon(customPath?: string): FatigueLexicon {
+  const lexiconPath = customPath ? resolve(customPath) : join(REPO_ROOT, "config/lexicons/zh-fatigue.json");
+  const raw = JSON.parse(readFileSync(lexiconPath, "utf-8")) as unknown;
+  return FatigueLexiconSchema.parse(raw);
+}
+
 export interface RuntimeLlmConfig {
   readonly provider: ProviderName;
   readonly model: string;
@@ -120,6 +153,7 @@ export interface RuntimeLlmConfig {
     readonly prose: string;
     readonly verdict: string;
     readonly compare: string;
+    readonly arc: string;
   };
   readonly agy: {
     readonly command: string;
@@ -166,6 +200,7 @@ export function resolveRuntimeLlmConfig(overrides?: {
       prose: overrides?.model?.trim() || process.env.EVAL_MODEL_PROSE?.trim() || model,
       verdict: overrides?.model?.trim() || process.env.EVAL_MODEL_VERDICT?.trim() || model,
       compare: overrides?.model?.trim() || process.env.EVAL_MODEL_COMPARE?.trim() || model,
+      arc: overrides?.model?.trim() || process.env.EVAL_MODEL_ARC?.trim() || model,
     },
     agy: {
       command: overrides?.agyCommand?.trim() || process.env.EVAL_AGY_COMMAND?.trim() || "agy",

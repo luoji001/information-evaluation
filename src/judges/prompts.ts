@@ -1,15 +1,18 @@
 import type {
+  ArcFatigueMetrics,
   L1Report,
   LoadedChapter,
   LogicPassResult,
   ProsePassResult,
   RetentionPassResult,
   RubricProfile,
+  StructuredChapterSummary,
+  StructuredHookEntry,
 } from "../types.js";
 
 const COMMON_EVIDENCE_RULES = `
 严格纪律：
-1. 你是独立第三方严格验收裁判，绝不敷衍给高分。中文网文“合格可发”约 7.0–7.8，“明显有惊喜/追更停不下来”才给 8.5+，“名场面级”才给 9.3+；有明显劝退点或逻辑硬伤必须在 6.5 以下。
+1. 你是独立第三方严格验收裁判，绝不敷衍给高分。中文网文“合格可发”约 7.0–7.8，“明显有惊喜/追更停不下来”才给 8.5+，“名场面级”才给 9.3+；有明显劝退点、逻辑硬穿帮或连续套娃必须在 6.5 以下。
 2. **无原文引用不算问题**：每条问题/亮点的 quote 字段，必须是从【本章正文】里**逐字原样复制**的连续片段（8–60 字），不得改写、不得加省略号拼接、不得编造！
 3. 严禁虚构不存在的剧情；如果不确定是不是缺陷，宁可不报或降为 mild，不制造假阳性。
 4. 全部使用简体中文输出 JSON。
@@ -22,16 +25,44 @@ function formatChapterHeader(chapter: LoadedChapter, profile: RubricProfile): st
     `章节：${chapter.meta.chapterNumber ? `第${chapter.meta.chapterNumber}章 ` : ""}${chapter.meta.chapterTitle}`,
     `题材审查侧重：${profile.genreGuidance}`,
   ];
+  if (profile.preserveStrengths?.length) {
+    parts.push(`本书正向亮点基因（严禁误判为套路）：${profile.preserveStrengths.join("；")}`);
+  }
   return parts.join("\n");
 }
 
-export function buildRetentionPrompt(chapter: LoadedChapter, profile: RubricProfile): {
+function formatRecentStructureFingerprints(chapter: LoadedChapter): string | undefined {
+  const structured = chapter.storyContext?.structuredSummaries;
+  if (structured && structured.length > 0) {
+    return structured
+      .slice(-6)
+      .map((s) => {
+        const meta = [s.chapterType, s.mood].filter(Boolean).join(" | ");
+        const eventBrief = (s.events ?? "").slice(0, 160);
+        const charBrief = s.characters ? `人物:${s.characters.slice(0, 60)}` : "";
+        return `- 第${s.chapter}章《${s.title}》${meta ? ` [${meta}]` : ""}${charBrief ? ` (${charBrief})` : ""}：${eventBrief}`;
+      })
+      .join("\n");
+  }
+  const fallback = chapter.storyContext?.previousSummaries.slice(-2).join("\n\n");
+  return fallback || undefined;
+}
+
+export function buildRetentionPrompt(
+  chapter: LoadedChapter,
+  profile: RubricProfile,
+  l1?: L1Report,
+): {
   systemPrompt: string;
   userPrompt: string;
 } {
   const systemPrompt = `
 你是一位极其挑剔、每天在番茄/起点刷书的资深商业网文责编 + 付费老书虫。
-本轮你**只评审一个视角：读者追读吸引力（读者会不会一口气读完并立刻点下一章，以及哪里会让他划走弃书）**。不要分心去评标点或细枝末节。
+本轮你**只评审一个视角：读者追读吸引力（读者会不会一口气读完并立刻点下一章，以及连读下来哪里会让他审美疲劳或划走弃书）**。不要分心去评标点或细枝末节。
+
+**关键守则：反套娃 ≠ 反爽感！**
+- 本书的正向爽感基因（大白话技术转译、真实金钱/电费账本赌注、紧凑对话、利落章末硬钩子）属于**必须保护的优点**，绝不扣分；
+- 你真正要严查的是：**连续多章陷入同一种场景闭环、同一套解题/跑条/打脸分镜、同一个脸谱沙包反复送脸，导致读者提前猜出整章套路而审美疲劳**。
 
 请严格按以下 6 级锚点打分（可打一位小数，如 7.4）：
 【开篇 Hook（前 300 字）】
@@ -62,13 +93,33 @@ export function buildRetentionPrompt(chapter: LoadedChapter, profile: RubricProf
 - 8：卡在关键对决、底牌揭晓前或突袭发难瞬间，强迫症级翻页欲
 - 10：神级断章，差半步揭晓答案，让读者抓心挠肝立刻点下一章
 
+【跨章新鲜度与结构变奏（freshnessAndVariation）】
+- 0–3：严重套娃！直接照搬近 2–4 章几乎完全相同的地点闭环、破局公式、旁观者反应链和打脸分镜（读者看开头就知道结局每一拍），审美疲劳严重
+- 4–5.4：较明显套娃或结构单一（如连续多章重复同一类过关/考场/机房熬夜循环、高潮视觉锚点雷同、连续绷紧无任何呼吸变奏），需要换轨变奏
+- 6–7.5：主线连贯且有局部新意，虽延续当前大副本但视角、筹码、对手招数或破局路径有明显变化
+- 8–10：精彩变奏！切换了新战场/新博弈维度/新视角或引入不可逆真实代价，连读下来惊喜感强、绝不腻味
+（注：若未提供前文结构指纹，按本章内部节奏变化与新意正常打分，不凭空扣分。）
+
+注意：overall 综合分应如实反映 freshnessAndVariation 的拖累——如果单章工整但已经是连续第 3 次套娃同款分镜，overall 绝不能盲目给 8.0+。
+
 ${COMMON_EVIDENCE_RULES}
 `.trim();
 
-  const recentSummary = chapter.storyContext?.previousSummaries.slice(-2).join("\n\n");
+  const recentFingerprints = formatRecentStructureFingerprints(chapter);
+  const fatigueHints: string[] = [];
+  if (l1?.arcFatigue) {
+    if (l1.arcFatigue.cooldownMotifs.length > 0) {
+      fatigueHints.push(`近 ${l1.arcFatigue.windowSize} 章已高频透支意象：${l1.arcFatigue.cooldownMotifs.join("、")}`);
+    }
+    if (l1.arcFatigue.consecutiveHighTensionChapters >= 4) {
+      fatigueHints.push(`已连续 ${l1.arcFatigue.consecutiveHighTensionChapters} 章全程高紧绷无日常呼吸缓冲`);
+    }
+  }
+
   const userPrompt = [
     formatChapterHeader(chapter, profile),
-    recentSummary ? `【前情提要（仅供理解衔接，不需重复评价）】\n${recentSummary}` : "",
+    recentFingerprints ? `【近阶段前文结构指纹（用于判断跨章套娃与变奏新鲜度）】\n${recentFingerprints}` : "",
+    fatigueHints.length > 0 ? `【L1 跨章疲劳辅助信号】\n${fatigueHints.join("\n")}` : "",
     `【本章正文】\n${chapter.content}`,
   ]
     .filter(Boolean)
@@ -82,20 +133,29 @@ export function buildLogicPrompt(chapter: LoadedChapter, profile: RubricProfile)
   userPrompt: string;
 } {
   const systemPrompt = `
-你是一位专盯漏洞、设定吃书、时间线断裂、数字账目与人物智商崩坏的网文逻辑审校专家。
-本轮你**只评审一个视角：逻辑自洽性与长篇连续性**。不要被华丽辞藻迷惑，只认事实、因果与动机。
+你是一位专盯漏洞、设定吃书、时间线断裂、数字账目、物理常识穿帮与人物智商崩坏的网文逻辑审校专家。
+本轮你**只评审一个视角：逻辑自洽性与长篇连续性**。不要被爽感或华丽辞藻迷惑，只认事实、物理约束、因果与动机。
 
 请重点核查 4 项（0–10 分，可打一位小数）：
-1. **causality（章内因果与硬事实）**：事件推进是否有合理因由？时间差、地点移动、数字/金额/战力/工程技术因果有没有前后打架或硬伤？
-2. **characterMotivation（人物动机合理性）**：角色为什么做这个选择？有没有为了凑剧情强行黑化、强行降智、强行送人头或突然和解？
+1. **causality（章内因果与硬事实）**：事件推进是否有合理因由？物理/工程条件、信号/联网状态、时间差、地点移动、数字/金额/耗时账目有没有前后打架或硬穿帮？
+2. **characterMotivation（人物动机合理性）**：角色（尤其反派与保守派）为什么做这个选择？有没有交代背后的利益/立场，还是为了凑打脸剧情强行黑化、强行降智、当众自爆送人头？
 3. **worldAndContinuity（跨章设定与状态连续性）**：对照【设定/状态/前情摘要/书规/伏笔】，检查有没有忘记既定事实、违背世界规则、时间线冲突、人物状态穿帮或违规泄漏现实敏感专名？（若未提供跨章设定，则重点评章内世界观自洽，勿臆造外部冲突）
-4. **intelligenceConsistency（智商与博弈含金量）**：主角的破局是否经得起推敲？反派和配角是否有正常智商，而不是“纸糊工具人”？
+4. **intelligenceConsistency（智商、博弈含金量与代价真实度）**：
+   - 主角的破局是否经得起工程与商业推敲，而非“一夜灵光一闪、无伤全能碾压”？
+   - 反派和配角是否有正常智商与独立利益逻辑，而不是“只会冷笑使绊子然后被秒打脸的纸糊工具人”？
+   - 长期高风险博弈中，主角是否承担了真实的摩擦、损失或两难代价？
+
+**严重度（severity）硬性定级红线（务必严格执行，勿把确凿硬伤降格为 medium 放行）**：
+- 凡同时满足“原文可逐字定位”且属于以下两类之一的，**必须定级为 \`severe\`**：
+  1. **硬物理/工程/时空事实穿帮**：直接违背本章或前文已明确建立的硬约束（例如：明确写明物理断网/信号归零的电磁屏蔽室内，却未出屏蔽室直接插网银 U 盾完成实时银行划款；或时间/时长账目出现数小时无法自圆其说的硬矛盾；或涉密物理隔离间随手把涉密加密硬盘揣兜带走却无安检说明等硬穿帮）。
+  2. **对手/反派明显降智自爆送脸**：在明知全程留痕/有硬约束/有高层在场的条件下，毫无合理利益动机地强行下达必炸/违法/自毁式蠢命令，只为让主角当众打脸。
+- 局部细节瑕疵、轻微节奏压缩、次要配角铺垫偏薄，按正常标准定为 \`medium\` 或 \`mild\`，切勿滥标 \`severe\`。
 
 锚点参考：
-- 0–3：存在明显逻辑硬伤、吃书矛盾或严重降智，令读者立刻出戏
-- 4–5：有明显牵强/机械降神/动机跳跃，细想站不住脚
-- 6–7：主线因果成立，无硬伤，但局部转折略快或铺垫略薄
-- 8–9：因果严密、博弈有来有回、细节与前文状态严丝合缝
+- 0–3：存在明显逻辑硬伤、物理穿帮、吃书矛盾或严重降智，令读者立刻出戏
+- 4–5：有明显牵强/机械降神/动机跳跃/反派送脸，细想站不住脚
+- 6–7：主线因果成立，无硬穿帮，但局部转折偏快、主角代价偏轻或铺垫略薄
+- 8–9：因果严密、博弈有来有回、对手立得住、细节与前文状态严丝合缝
 - 10：草蛇灰线、逻辑无懈可击且反转全在情理之中
 
 ${COMMON_EVIDENCE_RULES}
@@ -132,42 +192,50 @@ export function buildProsePrompt(
 } {
   const systemPrompt = `
 你是一位对文字质感极度敏感的资深文学编辑 + 去 AI 味专家。
-本轮你**只评审一个视角：文采、画面感、对白质感与深层结构性去 AI 味**。
+本轮你**只评审一个视角：文采、画面感、活人质感与深层结构性去 AI 味**。
 
 请重点核查 4 项（0–10 分，可打一位小数）：
-1. **visualShowing（画面感与动作展现力）**：是不是用具体动作、细节、物件和后果让读者“看见”（Showing），而不是堆砌“他十分愤怒/心中一震”等干瘪情绪标签（Telling）？
-2. **dialogueVividness（对白鲜活度与声线区分）**：人物说话像不像活人？不同角色有没有区分度？有没有“像在念规则说明书/互相科普背景/为了作者方便而硬播报”的播报腔？
+1. **visualShowing（画面感与动作展现力）**：是不是用具体动作、细节、物件和后果让读者“看见”（Showing），而不是堆砌“他十分愤怒/心中一震”等干瘪情绪标签（Telling）？同时检查是否偷懒反复套用“脸色铁青/灰白、倒吸凉气、拍桌、拍大腿”等剧场化反应模板。
+2. **dialogueVividness（对白鲜活度、声线区分与配角去工具人）**：
+   - 人物说话像不像活人？不同角色有没有区分度？
+   - 严查“播报腔/说明书感”（一口气念清单、在电话或现场一站式汇总全部新情报）；
+   - 严查**配角工具人化**（配角是否沦为纯“提问捧哏 + 流汗紧张 + 骂一句脏话 + 报账单”的功能道具，缺乏独立视角与活人反应）。
 3. **rhythmAndFlow（节奏、流畅度与张力）**：长短句交替是否自然？有没有大段晦涩术语堆砌、翻译腔、冗长定语或古今违和的用词？
-4. **antiSlopAuthenticity（真人质感与反深层 AI 味）**：严查深层结构 AI 味——包括但不限于：
-   - 旁白老爱替读者总结道理、强行升华主题（“这或许就是……/时代从来不会……”）；
-   - 天气/环境/光影过度拟人化、机械烘托人物心理；
-   - 角色对话变成抽象观念辩论，而非基于切身利益的博弈；
-   - 句式排比工整到发腻（频繁“不是……而是……/与其说……不如说……”）、缺乏真人写作的锋芒与毛边感。
+4. **antiSlopAuthenticity（真人质感、主角温度与反跨章套路复读）**：严查深层结构 AI 味与新式爽文模板腔——包括但不限于：
+   - 旁白老爱替读者总结道理、强行升华主题或总结爽感；
+   - **主角状态机化**：主角长期只有“面无表情 / 眼神一冷 / 双手插兜 / 敲桌面 / 扯嘴角”，缺乏疲惫、私心、犹豫或烟火气；
+   - **撞击跨章冷却意象清单**：若 L1 已提示某具象道具/微动作在近 6 章高度透支（如反复吃凉盒饭、端保温杯、吐热敏纸、盯屏幕全绿、喊校验码一字未改），本章仍大篇幅复读，应明确指出并给替换建议；
+   - 句式排比工整到发腻，缺乏真人写作的锋芒与毛边感。
+
+**严重度（severity）定级约束**：
+- 跨章冷却意象复读、微动作状态机化、配角捧哏/播报腔等属于“定向改稿可修”的质感问题，**通常定级为 \`medium\` 或 \`mild\`**；
+- 只有当整章充斥大面积语病崩坏、严重翻译腔/说明书堆砌导致完全不可读时，才定级为 \`severe\`，避免过度触发整章 REJECT。
 
 锚点参考：
 - 0–3：浓重 AI 模板腔/说明书感/语病或严重出戏
-- 4–5：通顺但平庸发木，明显套路感或节奏沉闷
-- 6–7：读起来流畅自然，偶有 AI 习气或偏满的解释段，整体达标
-- 8–9：画面鲜活、对白带刺有性格、节奏克制精准、几乎闻不到 AI 味
+- 4–5：通顺但平庸发木，明显爽文反应模板或播报腔
+- 6–7：读起来流畅自然，偶有 AI 习气、冷却意象复读或偏满的解释段，整体达标
+- 8–9：画面鲜活、人物像活人、对白带刺有性格、节奏克制精准、几乎闻不到模板味
 - 10：极强辨识度与感染力，多处金句或细节过目不忘
 
 ${COMMON_EVIDENCE_RULES}
 `.trim();
 
-  const l1Hint = [
+  const l1HintLines = [
     `L1 客观机审参考：字数=${l1.readability.zhCharCount}，最长段=${l1.readability.maxParagraphChars}字，对话占比=${Math.round(l1.readability.dialogueRatio * 100)}%，结构性 AI 味机审分=${l1.noai.totalScore}/100（${l1.noai.level}）`,
     l1.noai.dimensions.cliche.hits.length ? `命中套话：${l1.noai.dimensions.cliche.hits.join("、")}` : "",
     l1.noai.dimensions.template.hits.length ? `命中套式/升华：${l1.noai.dimensions.template.hits.join("、")}` : "",
     l1.noai.dimensions.dialogueMechanical.score >= 45 ? `对白机械提示：${l1.noai.dimensions.dialogueMechanical.detail}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+    l1.arcFatigue?.cooldownMotifs.length
+      ? `跨章意象冷却清单（近 ${l1.arcFatigue.windowSize} 章已高频透支，建议核查本章是否仍在复读）：${l1.arcFatigue.cooldownMotifs.join("；")}`
+      : "",
+  ].filter(Boolean);
 
   const styleGuide = chapter.storyContext?.styleGuide;
   const userPrompt = [
     formatChapterHeader(chapter, profile),
     styleGuide ? `【本书文风指南】\n${styleGuide}` : "",
-    `【L1 机审信号（仅作辅助参考，最终以正文实际阅读质感为准）】\n${l1Hint}`,
+    `【L1 机审信号（仅作辅助参考，最终以正文实际阅读质感为准）】\n${l1HintLines.join("\n")}`,
     `【本章正文】\n${chapter.content}`,
   ]
     .filter(Boolean)
@@ -189,12 +257,16 @@ export function buildEditorialPrompt(options: {
 } {
   const { chapter, profile, l1, retention, logic, prose } = options;
 
+  const preserveGuidance = profile.preserveStrengths?.length
+    ? `\n必须优先锁定的本书核心亮点基因（切忌在改稿指令中把这些磨平）：\n${profile.preserveStrengths.map((s) => `- ${s}`).join("\n")}`
+    : "";
+
   const systemPrompt = `
 你是总编。前面已经完成了 1 轮确定性机审（L1）和 3 轮独立专审（追读吸引力 / 逻辑连续性 / 文采去AI味）。
 你的任务不是重新打分，而是：
 1. 综合三轮发现，给出**一针见血的总编结论**和“读者读完最期待下章看什么”；
-2. 挑出**按对读者追读留存影响排序的 Top 1–3 必改项**（不要列一大堆琐碎建议，要让作者/改稿 Agent 看完立刻知道先改哪 1–3 处最提效；若本章已经很强，可只给 0–1 条轻量打磨）；
-3. 明确指出 **2–3 处必须保留的原文亮点片段**，防止返修时把精彩张力磨平。
+2. 挑出**按对读者追读留存与逻辑可信度影响排序的 Top 1–3 必改项**（优先排入：确凿硬物理/工程穿帮、反派明显降智、严重跨章套娃与透支冷却意象；不要列一大堆琐碎建议，要让作者/改稿 Agent 看完立刻知道先改哪 1–3 处最提效；若本章已经很强，可只给 0–1 条轻量打磨）；
+3. 明确指出 **2–3 处必须保留的原文亮点片段**，防止返修时把精彩张力、大白话比喻或锋利金句磨平。${preserveGuidance}
 
 ${COMMON_EVIDENCE_RULES}
 `.trim();
@@ -204,6 +276,12 @@ ${COMMON_EVIDENCE_RULES}
     zhCharCount: l1.readability.zhCharCount,
     noaiScore: l1.noai.totalScore,
     l1Issues: l1.issues.map((i) => ({ severity: i.severity, code: i.code, message: i.message, quote: i.quote })),
+    arcFatigue: l1.arcFatigue
+      ? {
+          cooldownMotifs: l1.arcFatigue.cooldownMotifs,
+          consecutiveHighTensionChapters: l1.arcFatigue.consecutiveHighTensionChapters,
+        }
+      : undefined,
     retention,
     logic,
     prose,
@@ -244,6 +322,90 @@ export function buildBlindComparePrompt(options: {
     `题材侧重：${options.profile.genreGuidance}`,
     `================ 版本 A ================\n${options.slotAContent}`,
     `================ 版本 B ================\n${options.slotBContent}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return { systemPrompt, userPrompt };
+}
+
+export function buildArcAuditPrompt(options: {
+  readonly bookTitle: string;
+  readonly genre?: string;
+  readonly profile: RubricProfile;
+  readonly fromChapter: number;
+  readonly toChapter: number;
+  readonly windowSummaries: readonly StructuredChapterSummary[];
+  readonly fatigue: ArcFatigueMetrics;
+  readonly structuredHooks: readonly StructuredHookEntry[];
+  readonly outlineDigest?: string;
+}): {
+  systemPrompt: string;
+  userPrompt: string;
+} {
+  const { bookTitle, genre, profile, fromChapter, toChapter, windowSummaries, fatigue, structuredHooks, outlineDigest } =
+    options;
+
+  const systemPrompt = `
+你是一位统筹百万字畅销连载长篇的**首席主编（宏观弧光与节奏架构师）**。
+你不是在挑某一章的错别字，而是在做 **跨章区间体检（第 ${fromChapter}–${toChapter} 章）**，专治单章裁判看不出来的长篇结构病，同时为未来 1–3 章输出清晰可执行的**写前规划纠偏指令**。
+
+重点诊断 5 大维度（0–10 分，严格按连读体验打分，绝不和稀泥）：
+1. **structureVariety（结构多样性与反套娃）**：近阶段是否连续多章被锁死在同一个场景闭环、同一套“摸底失败→通宵改方案→考场翻绿打脸→开下一个箱子”的机械循环？
+2. **castAndThreadBalance（角色均衡、反派层次与明暗双线）**：核心大反派/主要角色和长线核心悬念是否离线太久？是否被低配脸谱沙包霸屏导致故事格局变窄？
+3. **stakesAndCost（风险真实度与主角代价）**：主角是否长期无伤通关、次次精准预判、从未承受真实损失或两难抉择？
+4. **pacingBreathing（张弛节奏与活人呼吸感）**：是否连续多章熬夜倒计时全程紧绷、人物沦为工作状态机/捧哏播报机，缺少烟火气与真实人际摩擦？
+5. **foreshadowingReadiness（后文大节点前置铺垫）**：对照【后续大纲节点】，未来 15–25 章即将爆发的关键转折（如内部路线分裂、骨干出走、新势力登场、核心谜底破口）现在有没有提前埋下性格与利益草蛇灰线？
+
+**黄金守则：保护亮点！**
+- 必须明确提炼 \`mustKeepStrengths\`（本区间做得最好的核心优势，如大白话转译、电费现金流压迫感、跨洋联动张力、干脆断章），严禁给出“降低爽感、变慢热文艺”的错误建议；
+- \`nextChapterDirectives\` 必须**具体、可直接贴进下一章规划器执行**（3–5 条，讲清“下一阶段换什么战场/召回哪条线/允许承受什么真实代价/埋什么人物种子/避开哪些套路”）。
+- 全部使用简体中文输出 JSON。
+`.trim();
+
+  const summaryBlock = windowSummaries
+    .map((s) => {
+      const lines = [`### 第${s.chapter}章《${s.title}》 (${s.chapterType ?? "未分类"} | ${s.mood ?? ""})`];
+      if (s.characters) lines.push(`- 人物：${s.characters}`);
+      if (s.events) lines.push(`- 事件：${s.events}`);
+      if (s.stateChanges) lines.push(`- 状态：${s.stateChanges}`);
+      if (s.hookActivity) lines.push(`- 伏笔：${s.hookActivity}`);
+      return lines.join("\n");
+    })
+    .join("\n\n");
+
+  const fatigueDigest = {
+    windowSize: fatigue.windowSize,
+    overusedMotifs: fatigue.overusedMotifs.map((m) => ({
+      label: m.label,
+      source: m.source,
+      chaptersHit: `${m.chaptersHitInWindow}/${m.windowSize}`,
+      totalHits: m.totalHitsInWindow,
+      samples: m.matchedSamples,
+    })),
+    starvedPrimaryRoles: fatigue.starvedPrimaryRoles,
+    stalledHooks: fatigue.stalledHooks,
+    consecutiveHighTensionChapters: fatigue.consecutiveHighTensionChapters,
+  };
+
+  const activeHooksBlock = structuredHooks
+    .filter((h) => h.status !== "resolved")
+    .slice(0, 12)
+    .map(
+      (h) =>
+        `- [${h.status}] ${h.hookId}（${h.type}，上次推进：第${h.lastAdvancedChapter}章）：${(h.expectedPayoff ?? h.notes ?? "").slice(0, 140)}`,
+    )
+    .join("\n");
+
+  const userPrompt = [
+    `书名：《${bookTitle}》 | 题材：${genre ?? profile.name} | 体检区间：第 ${fromChapter}–${toChapter} 章`,
+    profile.preserveStrengths?.length
+      ? `【题材必须保持的正向基因】\n${profile.preserveStrengths.map((s) => `- ${s}`).join("\n")}`
+      : "",
+    `【L1 跨章疲劳与失衡客观仪表盘（0-Token 统计）】\n${JSON.stringify(fatigueDigest, null, 2)}`,
+    `【区间各章详细摘要】\n${summaryBlock}`,
+    activeHooksBlock ? `【全书当前未收束伏笔池】\n${activeHooksBlock}` : "",
+    outlineDigest ? `【作品框架与未来大纲预告（用于前置铺垫核查）】\n${outlineDigest}` : "",
   ]
     .filter(Boolean)
     .join("\n\n");

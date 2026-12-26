@@ -1,6 +1,15 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import type { BookStoryContext, ChapterMeta, LoadedChapter, PreviousChapterSnippet } from "../types.js";
+import type {
+  BookStoryContext,
+  ChapterMeta,
+  LoadedChapter,
+  PreviousChapterSnippet,
+  RoleRoster,
+  RoleRosterEntry,
+  StructuredChapterSummary,
+  StructuredHookEntry,
+} from "../types.js";
 
 interface InkosBookJson {
   readonly id?: string;
@@ -12,14 +21,27 @@ interface InkosBookJson {
   readonly maxChapterLength?: number;
 }
 
-interface InkosChapterSummaryEntry {
+interface InkosChapterSummaryRaw {
   readonly chapter?: number;
   readonly chapterNumber?: number;
   readonly title?: string;
+  readonly characters?: string;
   readonly events?: string;
   readonly stateChanges?: string;
   readonly hookActivity?: string;
   readonly mood?: string;
+  readonly chapterType?: string;
+}
+
+interface InkosHookRaw {
+  readonly hookId?: string;
+  readonly id?: string;
+  readonly startChapter?: number;
+  readonly type?: string;
+  readonly status?: string;
+  readonly lastAdvancedChapter?: number;
+  readonly expectedPayoff?: string;
+  readonly notes?: string;
 }
 
 export interface InkosChapterRef {
@@ -32,6 +54,22 @@ export interface InkosRevisionRef {
   readonly id: string;
   readonly filePath: string;
   readonly mtimeMs: number;
+}
+
+export interface LoadedInkosArcContext {
+  readonly bookId: string;
+  readonly bookTitle: string;
+  readonly genre?: string;
+  readonly fromChapter: number;
+  readonly toChapter: number;
+  readonly windowChapters: readonly PreviousChapterSnippet[];
+  readonly allChaptersUpToTarget: readonly InkosChapterRef[];
+  readonly allSummariesUpToTarget: readonly StructuredChapterSummary[];
+  readonly structuredHooks: readonly StructuredHookEntry[];
+  readonly roleRoster: RoleRoster;
+  readonly outlineDigest?: string;
+  readonly bookRules?: string;
+  readonly styleGuide?: string;
 }
 
 function readTextIfExists(filePath: string, maxChars?: number): string | undefined {
@@ -130,39 +168,218 @@ export function listInkosChapterRevisions(sourceDir: string, chapterNumber: numb
     .sort((a, b) => a.mtimeMs - b.mtimeMs);
 }
 
-function loadPreviousSummaries(sourceDir: string, chapterNumber: number, windowSize = 5): string[] {
+function parseSummariesMarkdownFallback(md: string): StructuredChapterSummary[] {
+  const results: StructuredChapterSummary[] = [];
+  for (const line of md.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|")) continue;
+    const cols = trimmed
+      .split("|")
+      .slice(1, -1)
+      .map((c) => c.trim());
+    if (cols.length < 4) continue;
+    const num = Number.parseInt(cols[0] ?? "", 10);
+    if (!Number.isFinite(num) || num <= 0) continue;
+    results.push({
+      chapter: num,
+      title: cols[1] ?? `第${num}章`,
+      characters: cols[2] || undefined,
+      events: cols[3] || undefined,
+      stateChanges: cols[4] || undefined,
+      hookActivity: cols[5] || undefined,
+      mood: cols[6] || undefined,
+      chapterType: cols[7] || undefined,
+    });
+  }
+  return results.sort((a, b) => a.chapter - b.chapter);
+}
+
+function loadAllStructuredSummaries(sourceDir: string, maxChapterInclusive?: number): StructuredChapterSummary[] {
   const jsonPath = join(sourceDir, "story", "state", "chapter_summaries.json");
+  let list: StructuredChapterSummary[] = [];
+
   if (existsSync(jsonPath)) {
     try {
       const parsed = JSON.parse(readFileSync(jsonPath, "utf-8")) as
-        | { chapters?: InkosChapterSummaryEntry[]; summaries?: InkosChapterSummaryEntry[] }
-        | InkosChapterSummaryEntry[];
-      const list = Array.isArray(parsed)
+        | { chapters?: InkosChapterSummaryRaw[]; summaries?: InkosChapterSummaryRaw[] }
+        | InkosChapterSummaryRaw[];
+      const rawList = Array.isArray(parsed)
         ? parsed
         : (parsed.chapters ?? parsed.summaries ?? []);
-      const prior = list
-        .filter((item) => {
+      list = rawList
+        .map((item): StructuredChapterSummary | undefined => {
           const num = item.chapter ?? item.chapterNumber ?? 0;
-          return num > 0 && num < chapterNumber;
+          if (!Number.isFinite(num) || num <= 0) return undefined;
+          return {
+            chapter: num,
+            title: item.title ?? `第${num}章`,
+            characters: item.characters,
+            events: item.events,
+            stateChanges: item.stateChanges,
+            hookActivity: item.hookActivity,
+            mood: item.mood,
+            chapterType: item.chapterType,
+          };
         })
-        .sort((a, b) => (a.chapter ?? a.chapterNumber ?? 0) - (b.chapter ?? b.chapterNumber ?? 0))
-        .slice(-windowSize);
-
-      return prior.map((item) => {
-        const num = item.chapter ?? item.chapterNumber ?? 0;
-        const parts = [`第${num}章《${item.title ?? ""}》`];
-        if (item.events) parts.push(`事件：${item.events}`);
-        if (item.stateChanges) parts.push(`状态变化：${item.stateChanges}`);
-        if (item.hookActivity) parts.push(`伏笔推进：${item.hookActivity}`);
-        return parts.join("\n");
-      });
+        .filter((item): item is StructuredChapterSummary => Boolean(item))
+        .sort((a, b) => a.chapter - b.chapter);
     } catch {
-      // fall through to markdown fallback
+      list = [];
     }
   }
 
-  const md = readTextIfExists(join(sourceDir, "story", "chapter_summaries.md"), 6000);
-  return md ? [md] : [];
+  if (list.length === 0) {
+    const md = readTextIfExists(join(sourceDir, "story", "chapter_summaries.md"));
+    if (md) {
+      list = parseSummariesMarkdownFallback(md);
+    }
+  }
+
+  if (maxChapterInclusive !== undefined) {
+    return list.filter((item) => item.chapter <= maxChapterInclusive);
+  }
+  return list;
+}
+
+function formatSummariesAsText(summaries: readonly StructuredChapterSummary[]): string[] {
+  return summaries.map((item) => {
+    const parts = [`第${item.chapter}章《${item.title}》`];
+    if (item.events) parts.push(`事件：${item.events}`);
+    if (item.stateChanges) parts.push(`状态变化：${item.stateChanges}`);
+    if (item.hookActivity) parts.push(`伏笔推进：${item.hookActivity}`);
+    return parts.join("\n");
+  });
+}
+
+function parseHooksMarkdownFallback(md: string): StructuredHookEntry[] {
+  const results: StructuredHookEntry[] = [];
+  for (const line of md.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|")) continue;
+    const cols = trimmed
+      .split("|")
+      .slice(1, -1)
+      .map((c) => c.trim());
+    if (cols.length < 5) continue;
+    const hookId = cols[0] ?? "";
+    if (!hookId || hookId === "hook_id" || /^[-:]+$/.test(hookId)) continue;
+    const startChapter = Number.parseInt(cols[1] ?? "0", 10);
+    const lastAdvancedChapter = Number.parseInt(cols[4] ?? "0", 10);
+    results.push({
+      hookId,
+      startChapter: Number.isFinite(startChapter) ? startChapter : 0,
+      type: cols[2] ?? "",
+      status: cols[3] ?? "open",
+      lastAdvancedChapter: Number.isFinite(lastAdvancedChapter) ? lastAdvancedChapter : 0,
+      expectedPayoff: cols[5] || undefined,
+      notes: cols[6] || undefined,
+    });
+  }
+  return results;
+}
+
+function loadStructuredHooks(sourceDir: string, snapshotChapter?: number): StructuredHookEntry[] {
+  const candidates: string[] = [];
+  if (snapshotChapter !== undefined && snapshotChapter > 0) {
+    candidates.push(join(sourceDir, "story", "snapshots", String(snapshotChapter), "state", "hooks.json"));
+  }
+  candidates.push(join(sourceDir, "story", "state", "hooks.json"));
+
+  for (const jsonPath of candidates) {
+    if (!existsSync(jsonPath)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(jsonPath, "utf-8")) as
+        | { hooks?: InkosHookRaw[] }
+        | InkosHookRaw[];
+      const rawList = Array.isArray(parsed) ? parsed : (parsed.hooks ?? []);
+      const mapped = rawList
+        .map((h): StructuredHookEntry | undefined => {
+          const hookId = h.hookId ?? h.id;
+          if (!hookId) return undefined;
+          return {
+            hookId,
+            startChapter: Number.isFinite(h.startChapter) ? h.startChapter! : 0,
+            type: h.type ?? "",
+            status: h.status ?? "open",
+            lastAdvancedChapter: Number.isFinite(h.lastAdvancedChapter) ? h.lastAdvancedChapter! : 0,
+            expectedPayoff: h.expectedPayoff,
+            notes: h.notes,
+          };
+        })
+        .filter((h): h is StructuredHookEntry => Boolean(h));
+      if (mapped.length > 0) return mapped;
+    } catch {
+      // fall through
+    }
+  }
+
+  const mdCandidates: string[] = [];
+  if (snapshotChapter !== undefined && snapshotChapter > 0) {
+    mdCandidates.push(join(sourceDir, "story", "snapshots", String(snapshotChapter), "pending_hooks.md"));
+  }
+  mdCandidates.push(join(sourceDir, "story", "pending_hooks.md"));
+  for (const mdPath of mdCandidates) {
+    const md = readTextIfExists(mdPath);
+    if (md) {
+      const parsed = parseHooksMarkdownFallback(md);
+      if (parsed.length > 0) return parsed;
+    }
+  }
+  return [];
+}
+
+function buildRoleAliases(name: string): string[] {
+  const aliases = new Set<string>([name]);
+  // Split Western transliterated names like "伊莱亚斯·万斯" or "马库斯·科尔"
+  if (/[·•\s]/.test(name)) {
+    const parts = name
+      .split(/[·•\s]+/)
+      .map((p) => p.trim())
+      .filter((p) => p.length >= 2);
+    for (const part of parts) {
+      aliases.add(part);
+    }
+  }
+  return Array.from(aliases);
+}
+
+function loadRoleRoster(sourceDir: string): RoleRoster {
+  const rolesRoot = join(sourceDir, "story", "roles");
+  const primary: RoleRosterEntry[] = [];
+  const secondary: RoleRosterEntry[] = [];
+  if (!existsSync(rolesRoot)) return { primary, secondary };
+
+  const walk = (dir: string, inheritedTier?: "primary" | "secondary") => {
+    const entries = readdirSync(dir).sort();
+    for (const entry of entries) {
+      const full = join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        const lower = entry.toLowerCase();
+        const tier: "primary" | "secondary" | undefined =
+          entry.includes("主要") || lower.includes("primary") || lower.includes("main")
+            ? "primary"
+            : entry.includes("次要") || lower.includes("secondary") || lower.includes("supporting")
+              ? "secondary"
+              : inheritedTier;
+        walk(full, tier);
+      } else if (entry.endsWith(".md")) {
+        const name = basename(entry, ".md").trim();
+        if (!name) continue;
+        const tier = inheritedTier ?? "secondary";
+        const item: RoleRosterEntry = {
+          name,
+          tier,
+          aliases: buildRoleAliases(name),
+        };
+        if (tier === "primary") primary.push(item);
+        else secondary.push(item);
+      }
+    }
+  };
+
+  walk(rolesRoot);
+  return { primary, secondary };
 }
 
 function loadRoleCards(sourceDir: string, maxTotalChars = 5000): string | undefined {
@@ -194,6 +411,42 @@ function loadRoleCards(sourceDir: string, maxTotalChars = 5000): string | undefi
   return chunks.length > 0 ? chunks.join("\n\n") : undefined;
 }
 
+function loadOutlineDigest(sourceDir: string, targetChapter: number, maxChars = 4200): string | undefined {
+  const framePath = join(sourceDir, "story", "outline", "story_frame.md");
+  const volPath = join(sourceDir, "story", "outline", "volume_map.md");
+
+  const blocks: string[] = [];
+  const frameText = readTextIfExists(framePath, 1400);
+  if (frameText) {
+    blocks.push(`### 作品总框架摘要\n${frameText}`);
+  }
+
+  const volRaw = readTextIfExists(volPath);
+  if (volRaw) {
+    // Select sections relevant to current chapter through +30 chapters ahead
+    const sections = volRaw.split(/\n(?=###\s+)/);
+    const selected: string[] = [];
+    for (const sec of sections) {
+      const rangeMatch = sec.match(/第\s*(\d+)\s*(?:[–—\-~到至]\s*(\d+))?\s*章/);
+      if (!rangeMatch) {
+        if (selected.length === 0) selected.push(sec.trim());
+        continue;
+      }
+      const start = Number.parseInt(rangeMatch[1]!, 10);
+      const end = rangeMatch[2] ? Number.parseInt(rangeMatch[2]!, 10) : start;
+      if (end >= Math.max(1, targetChapter - 6) && start <= targetChapter + 30) {
+        selected.push(sec.trim());
+      }
+    }
+    const volDigest = (selected.length > 0 ? selected.join("\n\n") : volRaw).slice(0, 2600);
+    blocks.push(`### 邻近及后续卷纲节点（第 ${targetChapter} 章前后）\n${volDigest}`);
+  }
+
+  if (blocks.length === 0) return undefined;
+  const combined = blocks.join("\n\n");
+  return combined.length > maxChars ? `${combined.slice(0, maxChars)}\n...[已截断]` : combined;
+}
+
 function loadStateSnapshot(sourceDir: string, chapterNumber: number): string | undefined {
   // Prefer pre-chapter snapshot (chapterNumber - 1) to avoid future state leakage when evaluating historical chapters.
   const priorSnapDir = join(sourceDir, "story", "snapshots", String(Math.max(0, chapterNumber - 1)));
@@ -205,6 +458,21 @@ function loadStateSnapshot(sourceDir: string, chapterNumber: number): string | u
   ];
   for (const candidate of candidates) {
     const text = readTextIfExists(candidate, 4500);
+    if (text) return text;
+  }
+  return undefined;
+}
+
+function loadPendingHooksText(sourceDir: string, chapterNumber: number): string | undefined {
+  const priorSnapDir = join(sourceDir, "story", "snapshots", String(Math.max(0, chapterNumber - 1)));
+  const candidates = [
+    join(priorSnapDir, "pending_hooks.md"),
+    join(priorSnapDir, "state", "hooks.json"),
+    join(sourceDir, "story", "pending_hooks.md"),
+    join(sourceDir, "story", "state", "hooks.json"),
+  ];
+  for (const candidate of candidates) {
+    const text = readTextIfExists(candidate, 3000);
     if (text) return text;
   }
   return undefined;
@@ -228,7 +496,7 @@ export function loadInkosChapter(options: {
   const raw = readFileSync(target.filePath, "utf-8");
   const { title, body } = stripChapterMarkdownHeader(raw);
 
-  const prevWindow = options.previousChapterWindow ?? 3;
+  const prevWindow = options.previousChapterWindow ?? 8;
   const previousChapters: PreviousChapterSnippet[] = chapters
     .filter((c) => c.number < options.chapterNumber)
     .slice(-prevWindow)
@@ -241,15 +509,32 @@ export function loadInkosChapter(options: {
       };
     });
 
+  const allPriorSummaries = loadAllStructuredSummaries(sourceDir, options.chapterNumber - 1);
+  const recentStructuredSummaries = allPriorSummaries.slice(-8);
+  const previousSummariesText =
+    recentStructuredSummaries.length > 0
+      ? formatSummariesAsText(recentStructuredSummaries.slice(-5))
+      : (() => {
+          const md = readTextIfExists(join(sourceDir, "story", "chapter_summaries.md"), 6000);
+          return md ? [md] : [];
+        })();
+
+  const priorSnapChapter = Math.max(0, options.chapterNumber - 1);
+  const structuredHooks = loadStructuredHooks(sourceDir, priorSnapChapter);
+  const roleRoster = loadRoleRoster(sourceDir);
+
   const storyContext: BookStoryContext = {
-    previousSummaries: loadPreviousSummaries(sourceDir, options.chapterNumber),
+    previousSummaries: previousSummariesText,
+    structuredSummaries: recentStructuredSummaries,
+    allChapterSummaries: allPriorSummaries,
     currentState: loadStateSnapshot(sourceDir, options.chapterNumber),
-    pendingHooks:
-      readTextIfExists(join(sourceDir, "story", "pending_hooks.md"), 3000) ??
-      readTextIfExists(join(sourceDir, "story", "state", "hooks.json"), 3000),
+    pendingHooks: loadPendingHooksText(sourceDir, options.chapterNumber),
+    structuredHooks,
     bookRules: readTextIfExists(join(sourceDir, "story", "book_rules.md"), 3500),
     styleGuide: readTextIfExists(join(sourceDir, "story", "style_guide.md"), 3000),
     roleCards: loadRoleCards(sourceDir),
+    roleRoster,
+    outlineDigest: loadOutlineDigest(sourceDir, options.chapterNumber),
     previousChapters,
   };
 
@@ -271,5 +556,61 @@ export function loadInkosChapter(options: {
     content: body,
     storyContext,
     adapter: "inkos",
+  };
+}
+
+export function loadInkosArcContext(options: {
+  readonly inkosDir: string;
+  readonly bookId: string;
+  readonly toChapter?: number;
+  readonly window?: number;
+}): LoadedInkosArcContext {
+  const sourceDir = resolveInkosWorkSourceDir(options.inkosDir, options.bookId);
+  const bookJson = JSON.parse(readFileSync(join(sourceDir, "book.json"), "utf-8")) as InkosBookJson;
+  const allChapters = listInkosChapters(sourceDir);
+  if (allChapters.length === 0) {
+    throw new Error(`No chapters found in "${options.bookId}".`);
+  }
+
+  const latestChapter = allChapters[allChapters.length - 1]!.number;
+  const toChapter = options.toChapter ?? latestChapter;
+  const upToTarget = allChapters.filter((c) => c.number <= toChapter);
+  if (upToTarget.length === 0) {
+    throw new Error(`No chapters found <= ${toChapter} in "${options.bookId}".`);
+  }
+
+  const windowSize = Math.max(2, options.window ?? 6);
+  const windowRefs = upToTarget.slice(-windowSize);
+  const fromChapter = windowRefs[0]!.number;
+  const actualToChapter = windowRefs[windowRefs.length - 1]!.number;
+
+  const windowChapters: PreviousChapterSnippet[] = windowRefs.map((c) => {
+    const stripped = stripChapterMarkdownHeader(readFileSync(c.filePath, "utf-8"));
+    return {
+      chapterNumber: c.number,
+      title: stripped.title || c.title,
+      content: stripped.body,
+    };
+  });
+
+  const snapshotChapter = actualToChapter < latestChapter ? actualToChapter : undefined;
+  const allSummariesUpToTarget = loadAllStructuredSummaries(sourceDir, actualToChapter);
+  const structuredHooks = loadStructuredHooks(sourceDir, snapshotChapter);
+  const roleRoster = loadRoleRoster(sourceDir);
+
+  return {
+    bookId: bookJson.id ?? options.bookId,
+    bookTitle: bookJson.title ?? options.bookId,
+    genre: bookJson.genre,
+    fromChapter,
+    toChapter: actualToChapter,
+    windowChapters,
+    allChaptersUpToTarget: upToTarget,
+    allSummariesUpToTarget,
+    structuredHooks,
+    roleRoster,
+    outlineDigest: loadOutlineDigest(sourceDir, actualToChapter),
+    bookRules: readTextIfExists(join(sourceDir, "story", "book_rules.md"), 2500),
+    styleGuide: readTextIfExists(join(sourceDir, "story", "style_guide.md"), 2500),
   };
 }

@@ -1,7 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { BlindCompareResult, BookEvaluationResult, ChapterEvaluationResult } from "../types.js";
+import type {
+  ArcEvaluationResult,
+  BlindCompareResult,
+  BookEvaluationResult,
+  ChapterEvaluationResult,
+} from "../types.js";
 import {
+  renderArcMarkdown,
   renderBookMarkdown,
   renderChapterMarkdown,
   renderChapterReviseBriefMarkdown,
@@ -21,6 +27,15 @@ export interface InkosBookSyncPaths {
   readonly bookJsonPath: string;
   readonly bookMdPath: string;
   readonly chapterCount: number;
+  readonly arcSync?: InkosArcSyncPaths;
+}
+
+export interface InkosArcSyncPaths {
+  readonly baseDir: string;
+  readonly jsonPath: string;
+  readonly mdPath: string;
+  readonly steeringBriefPath: string;
+  readonly cooldownMotifsPath: string;
 }
 
 export interface InkosCompareSyncPaths {
@@ -106,11 +121,65 @@ export function syncBookEvaluationToInkos(options: {
     });
   }
 
+  const arcSync = result.arcAudit
+    ? syncArcEvaluationToInkos({
+        inkosDir,
+        bookId,
+        result: result.arcAudit,
+      })
+    : undefined;
+
   return {
     baseDir,
     bookJsonPath,
     bookMdPath,
     chapterCount: result.chapters.length,
+    arcSync,
+  };
+}
+
+export function syncArcEvaluationToInkos(options: {
+  readonly inkosDir: string;
+  readonly bookId: string;
+  readonly result: ArcEvaluationResult;
+}): InkosArcSyncPaths {
+  const { inkosDir, bookId, result } = options;
+  const baseDir = resolveInkosEvaluationDir(inkosDir, bookId);
+  mkdirSync(baseDir, { recursive: true });
+
+  const jsonPath = join(baseDir, "arc-latest.json");
+  const mdPath = join(baseDir, "arc-latest.md");
+  const steeringBriefPath = join(baseDir, "arc-steering-latest.md");
+  const cooldownMotifsPath = join(baseDir, "cooldown-motifs.json");
+
+  writeFileSync(jsonPath, JSON.stringify(result, null, 2) + "\n", "utf-8");
+  writeFileSync(mdPath, renderArcMarkdown(result), "utf-8");
+  writeFileSync(steeringBriefPath, result.steeringBrief, "utf-8");
+
+  const mergedCooldowns = Array.from(
+    new Set([...(result.audit?.cooldownMotifs ?? []), ...result.fatigue.cooldownMotifs]),
+  );
+  const cooldownPayload = {
+    bookId,
+    runId: result.runId,
+    updatedAt: result.createdAt,
+    fromChapter: result.fromChapter,
+    toChapter: result.toChapter,
+    appliesToChapters: [result.toChapter + 1, result.toChapter + 3],
+    cooldownMotifs: mergedCooldowns,
+    overusedMotifs: result.fatigue.overusedMotifs,
+    starvedPrimaryRoles: result.fatigue.starvedPrimaryRoles,
+    stalledHooks: result.fatigue.stalledHooks,
+    consecutiveHighTensionChapters: result.fatigue.consecutiveHighTensionChapters,
+  };
+  writeFileSync(cooldownMotifsPath, JSON.stringify(cooldownPayload, null, 2) + "\n", "utf-8");
+
+  return {
+    baseDir,
+    jsonPath,
+    mdPath,
+    steeringBriefPath,
+    cooldownMotifsPath,
   };
 }
 

@@ -1,4 +1,9 @@
-import type { BlindCompareResult, BookEvaluationResult, ChapterEvaluationResult } from "../types.js";
+import type {
+  ArcEvaluationResult,
+  BlindCompareResult,
+  BookEvaluationResult,
+  ChapterEvaluationResult,
+} from "../types.js";
 import { formatChapterHeading } from "./markdown.js";
 
 const ANSI = {
@@ -28,7 +33,7 @@ export function renderChapterTerminal(result: ChapterEvaluationResult, savedDir?
     `档位: ${result.profileId} (${result.profileName}) | 模式: ${result.mode} | 字数: ${l1.readability.zhCharCount}`,
     `${ANSI.cyan}───────────────────────────────────────────────────────────${ANSI.reset}`,
     `结论: ${colorStatus(verdict.status)}   综合分: ${ANSI.bold}${verdict.overallScore} / 10${ANSI.reset}   严重:${verdict.severeIssueCount} 中度:${verdict.mediumIssueCount} 轻微:${verdict.mildIssueCount}`,
-    `维度: 追读=${verdict.dimensions.retention ?? "-"}  逻辑=${verdict.dimensions.logic ?? "-"}  文采=${verdict.dimensions.prose ?? "-"}  L1机审=${verdict.dimensions.craftL1} (AI味=${l1.noai.totalScore}/${l1.noai.level})`,
+    `维度: 追读=${verdict.dimensions.retention ?? "-"}${l2?.retention.scores.freshnessAndVariation !== undefined ? `(新鲜度=${l2.retention.scores.freshnessAndVariation})` : ""}  逻辑=${verdict.dimensions.logic ?? "-"}  文采=${verdict.dimensions.prose ?? "-"}  L1机审=${verdict.dimensions.craftL1} (AI味=${l1.noai.totalScore}/${l1.noai.level})`,
     `理由: ${verdict.reasons.join("；")}`,
   ];
 
@@ -96,8 +101,49 @@ export function renderBookTerminal(result: BookEvaluationResult, savedDir?: stri
       const cleanTitle = c.chapter.chapterTitle.replace(/^第\s*\d+\s*章\s*/, "");
       return `  第${String(c.chapter.chapterNumber ?? 0).padStart(3, "0")}章 ${cleanTitle.padEnd(14, " ")} | ${String(c.l1.readability.zhCharCount).padStart(4, " ")}字 | AI味:${String(c.l1.noai.totalScore).padStart(5, " ")} | 总分:${String(c.verdict.overallScore).padStart(4, " ")} | ${colorStatus(c.verdict.status)}`;
     }),
+    ...(result.arcAudit
+      ? [
+          `${ANSI.cyan}───────────────────────────────────────────────────────────${ANSI.reset}`,
+          `${ANSI.bold}区间弧光体检 (第 ${result.arcAudit.fromChapter}–${result.arcAudit.toChapter} 章):${ANSI.reset} ${
+            result.arcAudit.audit
+              ? `综合=${result.arcAudit.audit.scores.overall} | 多样性=${result.arcAudit.audit.scores.structureVariety} | 多线=${result.arcAudit.audit.scores.castAndThreadBalance} | 代价=${result.arcAudit.audit.scores.stakesAndCost} | 呼吸=${result.arcAudit.audit.scores.pacingBreathing} | 铺垫=${result.arcAudit.audit.scores.foreshadowingReadiness}`
+              : `L1疲劳: 冷却意象 ${result.arcAudit.fatigue.cooldownMotifs.length} 项 / 角色离线 ${result.arcAudit.fatigue.starvedPrimaryRoles.length} 人 / 伏笔停滞 ${result.arcAudit.fatigue.stalledHooks.length} 条`
+          }`,
+        ]
+      : []),
     savedDir ? `${ANSI.dim}报告已落盘: ${savedDir}${ANSI.reset}` : "",
     `${ANSI.cyan}${ANSI.bold}═══════════════════════════════════════════════════════════${ANSI.reset}`,
   ].filter(Boolean);
+  return lines.join("\n");
+}
+
+export function renderArcTerminal(result: ArcEvaluationResult, savedDir?: string): string {
+  const { fatigue, audit } = result;
+  const lines = [
+    "",
+    `${ANSI.cyan}${ANSI.bold}═══════════════════════════════════════════════════════════${ANSI.reset}`,
+    `${ANSI.bold}区间弧光健康体检${ANSI.reset}  《${result.bookTitle}》 第 ${result.fromChapter}–${result.toChapter} 章 (窗口=${result.windowSize}, 模式=${result.mode})`,
+    `${ANSI.cyan}───────────────────────────────────────────────────────────${ANSI.reset}`,
+  ];
+  if (audit) {
+    lines.push(
+      `弧光综合: ${ANSI.bold}${audit.scores.overall} / 10${ANSI.reset} | 多样性=${audit.scores.structureVariety}  多线=${audit.scores.castAndThreadBalance}  代价=${audit.scores.stakesAndCost}  呼吸=${audit.scores.pacingBreathing}  铺垫=${audit.scores.foreshadowingReadiness}`,
+    );
+    lines.push(`${ANSI.bold}总编诊断:${ANSI.reset} ${audit.summary}`);
+    if (audit.nextChapterDirectives.length > 0) {
+      lines.push(`${ANSI.bold}下 1–3 章写前指令:${ANSI.reset}`);
+      audit.nextChapterDirectives.forEach((d, idx) => lines.push(`  ${idx + 1}. ${d}`));
+    }
+  }
+  lines.push(
+    `L1 仪表盘: 冷却意象=${fatigue.cooldownMotifs.length}项 | 主要角色离线=${fatigue.starvedPrimaryRoles.map((r) => `${r.name}(${r.chaptersSinceLastSeen}章)`).join("、") || "无"} | 伏笔停滞=${fatigue.stalledHooks.length}条 | 连绷=${fatigue.consecutiveHighTensionChapters}章`,
+  );
+  if (fatigue.cooldownMotifs.length > 0) {
+    lines.push(`冷却清单: ${fatigue.cooldownMotifs.slice(0, 6).join("；")}`);
+  }
+  if (savedDir) {
+    lines.push(`${ANSI.dim}报告已落盘: ${savedDir}${ANSI.reset}`);
+  }
+  lines.push(`${ANSI.cyan}${ANSI.bold}═══════════════════════════════════════════════════════════${ANSI.reset}`);
   return lines.join("\n");
 }

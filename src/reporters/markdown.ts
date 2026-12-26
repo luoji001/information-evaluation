@@ -1,4 +1,5 @@
 import type {
+  ArcEvaluationResult,
   BlindCompareResult,
   BookEvaluationResult,
   ChapterEvaluationResult,
@@ -114,6 +115,11 @@ export function renderChapterMarkdown(result: ChapterEvaluationResult): string {
     `| 结构性 AI 味 | **${l1.noai.totalScore} / 100（${l1.noai.level}）** |`,
     `| 复读注水检测 | 章内 8-gram ${(l1.repetition.intraRepeatRatio * 100).toFixed(1)}%，跨章 8-gram ${(l1.repetition.crossRepeatRatio * 100).toFixed(1)}%，最高段间相似度 ${l1.repetition.maxParagraphBigramJaccard} |`,
     `| 硬规则扫描 | 占位符 ${l1.rules.placeholderHits.length} 处，禁词泄漏 ${l1.rules.forbiddenHits.length} 处，截断=${l1.rules.truncatedEnding ? "是" : "否"} |`,
+    ...(l1.arcFatigue
+      ? [
+          `| 跨章疲劳信号 | 窗口 ${l1.arcFatigue.windowSize} 章，冷却意象 ${l1.arcFatigue.cooldownMotifs.length} 项，核心角色离线告警 ${l1.arcFatigue.starvedPrimaryRoles.length} 人，活跃伏笔停滞 ${l1.arcFatigue.stalledHooks.length} 条，连绷 ${l1.arcFatigue.consecutiveHighTensionChapters} 章 |`,
+        ]
+      : []),
     "",
     "### L1 检出问题",
     "",
@@ -135,7 +141,7 @@ export function renderChapterMarkdown(result: ChapterEvaluationResult): string {
       "## 四、L2 分 Pass 深度专审明细",
       "",
       `### Pass 1 · 读者追读吸引力（综合 ${l2.retention.scores.overall}）`,
-      `- 分项：开篇 Hook **${l2.retention.scores.openingHook}** ｜ 中段推进 **${l2.retention.scores.midProgression}** ｜ 爽点波峰 **${l2.retention.scores.climaxAndPayoff}** ｜ 章末断章 **${l2.retention.scores.cliffhanger}**`,
+      `- 分项：开篇 Hook **${l2.retention.scores.openingHook}** ｜ 中段推进 **${l2.retention.scores.midProgression}** ｜ 爽点波峰 **${l2.retention.scores.climaxAndPayoff}** ｜ 章末断章 **${l2.retention.scores.cliffhanger}**${l2.retention.scores.freshnessAndVariation !== undefined ? ` ｜ 跨章新鲜度 **${l2.retention.scores.freshnessAndVariation}**` : ""}`,
       `- 总评：${l2.retention.summary}`,
       `- 抓人亮点：${l2.retention.strengths.join("；") || "无"}`,
       "",
@@ -213,6 +219,16 @@ export function renderChapterReviseBriefMarkdown(result: ChapterEvaluationResult
       if (iss.suggestion) lines.push(`  - 要求：${iss.suggestion}`);
     }
     lines.push("");
+  }
+
+  const fatigueIssues = l1.issues.filter((i) => i.category === "fatigue");
+  if (fatigueIssues.length > 0 && l1.arcFatigue?.cooldownMotifs.length) {
+    lines.push(
+      "## 三·补、跨章冷却意象替换提示",
+      "",
+      `- 近 ${l1.arcFatigue.windowSize} 章已高频透支，改稿时请顺手替换本章重复出现的：${l1.arcFatigue.cooldownMotifs.slice(0, 6).join("；")}`,
+      "",
+    );
   }
 
   if (l2 && l2.editorial.preserveHighlights.length > 0) {
@@ -302,6 +318,110 @@ export function renderBookMarkdown(result: BookEvaluationResult): string {
     for (const item of result.topRecurringIssues) {
       lines.push(`- **${item.label}** — 出现 ${item.count} 章（第 ${item.chapters.join("、")} 章）`);
     }
+  }
+
+  if (result.arcAudit) {
+    lines.push("", "---", "", renderArcMarkdown(result.arcAudit).trim());
+  }
+
+  return lines.join("\n") + "\n";
+}
+
+export function renderArcMarkdown(result: ArcEvaluationResult): string {
+  const { fatigue, audit } = result;
+  const lines: string[] = [
+    `# 区间弧光健康体检报告 — 《${result.bookTitle}》（第 ${result.fromChapter}–${result.toChapter} 章）`,
+    "",
+    `- **Run ID**: \`${result.runId}\``,
+    `- **评测时间**: ${result.createdAt}`,
+    `- **模式 / 档位**: \`${result.mode}\` / \`${result.profileId}\` ｜ 体检窗口：最近 ${result.windowSize} 章`,
+    "",
+  ];
+
+  if (audit) {
+    lines.push(
+      "## 一、区间弧光五维得分与总编结论",
+      "",
+      `> ${audit.summary}`,
+      "",
+      "| 维度 | 得分 | 说明 |",
+      "| --- | ---: | --- |",
+      `| 区间综合健康度 | **${audit.scores.overall}** | 跨章连读体验总评 |`,
+      `| 结构多样性与反套娃 | ${audit.scores.structureVariety} | 场景/冲突/破局/爽点分镜是否重复套娃 |`,
+      `| 角色均衡与多线咬合 | ${audit.scores.castAndThreadBalance} | 核心角色出场、反派层次与明暗双线平衡 |`,
+      `| 风险代价与博弈厚度 | ${audit.scores.stakesAndCost} | 主角是否承担真实代价/两难，而非无伤通关 |`,
+      `| 张弛节奏与活人呼吸感 | ${audit.scores.pacingBreathing} | 高紧绷与烟火气/人物温度的平衡 |`,
+      `| 后文大节点前置铺垫 | ${audit.scores.foreshadowingReadiness} | 对照后续大纲是否提前埋下草蛇灰线 |`,
+      "",
+      "### 必须保持的核心亮点",
+      "",
+      ...(audit.mustKeepStrengths.length > 0
+        ? audit.mustKeepStrengths.map((s) => `- ★ ${s}`)
+        : ["- 无额外标注。"]),
+      "",
+      "### 跨章宏观病灶清单",
+      "",
+    );
+    if (audit.macroIssues.length === 0) {
+      lines.push("- 本区间未检出明显宏观结构问题。");
+    } else {
+      for (const iss of audit.macroIssues) {
+        const chapLabel = iss.affectedChapters.length ? `（涉及第 ${iss.affectedChapters.join("、")} 章）` : "";
+        lines.push(`- **${severityBadge(iss.severity)} [${iss.category}] ${iss.title}**${chapLabel}`);
+        lines.push(`  - 诊断：${iss.detail}`);
+        lines.push(`  - 写前纠偏：${iss.steeringAction}`);
+      }
+    }
+    lines.push("");
+  }
+
+  lines.push(
+    "## 二、L1 跨章疲劳与失衡仪表盘（0 Token）",
+    "",
+    `- **连续高紧绷无缓冲章数**：${fatigue.consecutiveHighTensionChapters} 章`,
+    "",
+    "### 高频透支意象 / 道具 / 微动作",
+    "",
+  );
+  if (fatigue.overusedMotifs.length === 0) {
+    lines.push("- 近阶段未检测到高频意象透支。");
+  } else {
+    for (const m of fatigue.overusedMotifs) {
+      lines.push(
+        `- **${m.label}**（\`${m.source}\`，近 ${m.windowSize} 章命中 **${m.chaptersHitInWindow} 章** / 共 ${m.totalHitsInWindow} 次，样本：${m.matchedSamples.join("、")}）— ${m.cooldownAdvice}`,
+      );
+    }
+  }
+
+  lines.push("", "### 核心主要角色离线告警", "");
+  if (fatigue.starvedPrimaryRoles.length === 0) {
+    lines.push("- 所有主要角色均在近期保持活跃。");
+  } else {
+    for (const r of fatigue.starvedPrimaryRoles) {
+      lines.push(
+        `- **${r.name}**：连续离线 **${r.chaptersSinceLastSeen} 章**（上次正式出场：${r.lastSeenChapter ? `第 ${r.lastSeenChapter} 章` : "尚未出场"}）`,
+      );
+    }
+  }
+
+  lines.push("", "### 活跃主线伏笔停滞告警", "");
+  if (fatigue.stalledHooks.length === 0) {
+    lines.push("- 所有活跃伏笔近期均有推进。");
+  } else {
+    for (const h of fatigue.stalledHooks) {
+      lines.push(
+        `- **\`${h.hookId}\`**（${h.type}，\`${h.status}\`）：已停滞 **${h.chaptersStalled} 章**（上次推进：第 ${h.lastAdvancedChapter} 章）`,
+      );
+    }
+  }
+
+  lines.push("", "## 三、下阶段写前规划纠偏单（已同步 `arc-steering-latest.md`）", "", "```markdown", result.steeringBrief.trim(), "```");
+
+  if (result.usage) {
+    lines.push(
+      "",
+      `- **Arc Audit 消耗**：Token ${result.usage.totalTokens}（Prompt ${result.usage.promptTokens} / Completion ${result.usage.completionTokens}），耗时 ${(result.usage.durationMs / 1000).toFixed(1)}s`,
+    );
   }
 
   return lines.join("\n") + "\n";

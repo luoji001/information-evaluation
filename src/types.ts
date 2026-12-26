@@ -9,6 +9,14 @@ export type Severity = z.infer<typeof SeveritySchema>;
 export const ProviderNameSchema = z.enum(["agy", "gemini"]);
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
+export interface ArcThresholds {
+  readonly windowChapters: number;
+  readonly motifChapterHitThreshold: number;
+  readonly roleStarvationChapters: number;
+  readonly hookStallChapters: number;
+  readonly minFreshnessForPass: number;
+}
+
 export interface RubricProfile {
   readonly id: string;
   readonly name: string;
@@ -41,7 +49,26 @@ export interface RubricProfile {
     readonly minDialogueRatio: number;
     readonly maxDialogueRatio: number;
   };
+  readonly arcThresholds?: ArcThresholds;
+  readonly preserveStrengths?: readonly string[];
   readonly genreGuidance: string;
+}
+
+export interface FatigueMotifCluster {
+  readonly id: string;
+  readonly label: string;
+  readonly patterns: readonly string[];
+  readonly maxChaptersInWindow: number;
+  readonly cooldownAdvice: string;
+}
+
+export interface FatigueLexicon {
+  readonly version: string;
+  readonly motifClusters: readonly FatigueMotifCluster[];
+  readonly highTensionSignals: readonly string[];
+  readonly breathingSignals: readonly string[];
+  readonly dynamicStopwords: readonly string[];
+  readonly domainKeepWords?: readonly string[];
 }
 
 export interface NoAiLexicon {
@@ -76,13 +103,50 @@ export interface PreviousChapterSnippet {
   readonly content: string;
 }
 
+export interface StructuredChapterSummary {
+  readonly chapter: number;
+  readonly title: string;
+  readonly characters?: string;
+  readonly events?: string;
+  readonly stateChanges?: string;
+  readonly hookActivity?: string;
+  readonly mood?: string;
+  readonly chapterType?: string;
+}
+
+export interface StructuredHookEntry {
+  readonly hookId: string;
+  readonly startChapter: number;
+  readonly type: string;
+  readonly status: string;
+  readonly lastAdvancedChapter: number;
+  readonly expectedPayoff?: string;
+  readonly notes?: string;
+}
+
+export interface RoleRosterEntry {
+  readonly name: string;
+  readonly tier: "primary" | "secondary";
+  readonly aliases: readonly string[];
+}
+
+export interface RoleRoster {
+  readonly primary: readonly RoleRosterEntry[];
+  readonly secondary: readonly RoleRosterEntry[];
+}
+
 export interface BookStoryContext {
   readonly previousSummaries: readonly string[];
+  readonly structuredSummaries?: readonly StructuredChapterSummary[];
+  readonly allChapterSummaries?: readonly StructuredChapterSummary[];
   readonly currentState?: string;
   readonly pendingHooks?: string;
+  readonly structuredHooks?: readonly StructuredHookEntry[];
   readonly bookRules?: string;
   readonly styleGuide?: string;
   readonly roleCards?: string;
+  readonly roleRoster?: RoleRoster;
+  readonly outlineDigest?: string;
   readonly previousChapters: readonly PreviousChapterSnippet[];
 }
 
@@ -95,7 +159,7 @@ export interface LoadedChapter {
 
 export interface L1Issue {
   readonly code: string;
-  readonly category: "readability" | "noai" | "repetition" | "rules";
+  readonly category: "readability" | "noai" | "repetition" | "rules" | "fatigue";
   readonly severity: Severity;
   readonly message: string;
   readonly quote?: string;
@@ -155,12 +219,50 @@ export interface RulesMetrics {
   readonly truncatedEnding: boolean;
 }
 
+export interface MotifFatigueEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly source: "cluster" | "dynamic";
+  readonly chaptersHitInWindow: number;
+  readonly windowSize: number;
+  readonly currentChapterHits: number;
+  readonly totalHitsInWindow: number;
+  readonly matchedSamples: readonly string[];
+  readonly cooldownAdvice: string;
+}
+
+export interface RoleStarvationItem {
+  readonly name: string;
+  readonly tier: "primary" | "secondary";
+  readonly lastSeenChapter: number | null;
+  readonly chaptersSinceLastSeen: number;
+}
+
+export interface HookStallItem {
+  readonly hookId: string;
+  readonly type: string;
+  readonly status: string;
+  readonly lastAdvancedChapter: number;
+  readonly chaptersStalled: number;
+  readonly expectedPayoff?: string;
+}
+
+export interface ArcFatigueMetrics {
+  readonly windowSize: number;
+  readonly overusedMotifs: readonly MotifFatigueEntry[];
+  readonly cooldownMotifs: readonly string[];
+  readonly starvedPrimaryRoles: readonly RoleStarvationItem[];
+  readonly stalledHooks: readonly HookStallItem[];
+  readonly consecutiveHighTensionChapters: number;
+}
+
 export interface L1Report {
   readonly score: number; // 0-10 normalized craft score
   readonly readability: ReadabilityMetrics;
   readonly noai: NoAiMetrics;
   readonly repetition: RepetitionMetrics;
   readonly rules: RulesMetrics;
+  readonly arcFatigue?: ArcFatigueMetrics;
   readonly issues: readonly L1Issue[];
 }
 
@@ -179,6 +281,7 @@ export interface RetentionPassResult {
     readonly midProgression: number;
     readonly climaxAndPayoff: number;
     readonly cliffhanger: number;
+    readonly freshnessAndVariation?: number;
     readonly overall: number;
   };
   readonly summary: string;
@@ -322,6 +425,54 @@ export interface BlindCompareResult {
   };
 }
 
+export interface ArcMacroIssue {
+  readonly severity: Severity;
+  readonly category:
+    | "structure_repetition"
+    | "cast_imbalance"
+    | "hook_stall"
+    | "stakes_and_cost"
+    | "pacing_fatigue"
+    | "foreshadowing_gap"
+    | "motif_overuse";
+  readonly title: string;
+  readonly detail: string;
+  readonly affectedChapters: readonly number[];
+  readonly steeringAction: string;
+}
+
+export interface ArcAuditPassResult {
+  readonly scores: {
+    readonly structureVariety: number;
+    readonly castAndThreadBalance: number;
+    readonly stakesAndCost: number;
+    readonly pacingBreathing: number;
+    readonly foreshadowingReadiness: number;
+    readonly overall: number;
+  };
+  readonly summary: string;
+  readonly mustKeepStrengths: readonly string[];
+  readonly macroIssues: readonly ArcMacroIssue[];
+  readonly nextChapterDirectives: readonly string[];
+  readonly cooldownMotifs: readonly string[];
+}
+
+export interface ArcEvaluationResult {
+  readonly runId: string;
+  readonly createdAt: string;
+  readonly mode: "full" | "l1-only";
+  readonly profileId: string;
+  readonly bookId: string;
+  readonly bookTitle: string;
+  readonly fromChapter: number;
+  readonly toChapter: number;
+  readonly windowSize: number;
+  readonly fatigue: ArcFatigueMetrics;
+  readonly audit?: ArcAuditPassResult;
+  readonly usage?: LlmUsage;
+  readonly steeringBrief: string;
+}
+
 export interface BookEvaluationResult {
   readonly runId: string;
   readonly createdAt: string;
@@ -348,4 +499,5 @@ export interface BookEvaluationResult {
     readonly count: number;
     readonly chapters: readonly number[];
   }[];
+  readonly arcAudit?: ArcEvaluationResult;
 }

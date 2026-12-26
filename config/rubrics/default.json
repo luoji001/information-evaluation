@@ -30,5 +30,17 @@
     "minDialogueRatio": 0.12,
     "maxDialogueRatio": 0.72
   },
-  "genreGuidance": "按成熟中文网文追更读者标准审视：开篇迅速进入有效情境，中段有不可逆推进或情绪起伏，章末留有驱使翻页的未解张力；因果自洽、人物不降智、文字具象生动且无明显 AI 腔。"
+  "arcThresholds": {
+    "windowChapters": 6,
+    "motifChapterHitThreshold": 4,
+    "roleStarvationChapters": 5,
+    "hookStallChapters": 5,
+    "minFreshnessForPass": 5.5
+  },
+  "preserveStrengths": [
+    "开篇强冲突与抓手、清晰的利益赌注与推进节奏",
+    "鲜活带刺的对白与具象可感的画面展现",
+    "利落驱动翻页的章末悬念"
+  ],
+  "genreGuidance": "按成熟中文网文追更读者标准审视：开篇迅速进入有效情境，中段有不可逆推进或情绪起伏，章末留有驱使翻页的未解张力；因果自洽、人物不降智、文字具象生动且无明显 AI 腔与跨章套娃。"
 }

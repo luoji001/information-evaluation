@@ -58,7 +58,10 @@ function mockL1(overrides?: Partial<L1Report>): L1Report {
   };
 }
 
-function mockL2(scores: { retention: number; logic: number; prose: number }, severeLogic = false): L2Report {
+function mockL2(
+  scores: { retention: number; logic: number; prose: number; freshness?: number },
+  severeLogic = false,
+): L2Report {
   return {
     retention: {
       scores: {
@@ -66,6 +69,7 @@ function mockL2(scores: { retention: number; logic: number; prose: number }, sev
         midProgression: scores.retention,
         climaxAndPayoff: scores.retention,
         cliffhanger: scores.retention,
+        freshnessAndVariation: scores.freshness ?? scores.retention,
         overall: scores.retention,
       },
       summary: "ok",
@@ -161,6 +165,17 @@ describe("Deterministic final verdict gate", () => {
     });
     expect(v.status).toBe("REJECT");
     expect(v.exitCode).toBe(3);
+  });
+
+  it("downgrades to REVISE when cross-chapter freshnessAndVariation drops below 5.5 even with high overall score", () => {
+    const v = computeFinalVerdict({
+      profile,
+      l1: mockL1(),
+      l2: mockL2({ retention: 7.8, logic: 8.2, prose: 7.8, freshness: 4.8 }),
+    });
+    expect(v.status).toBe("REVISE");
+    expect(v.exitCode).toBe(2);
+    expect(v.reasons.some((r) => r.includes("跨章新鲜度"))).toBe(true);
   });
 });
 

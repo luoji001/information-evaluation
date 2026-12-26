@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { runL1Analysis } from "../analyzers/index.js";
-import type { RuntimeLlmConfig } from "../config/loader.js";
+import { loadFatigueLexicon, type RuntimeLlmConfig } from "../config/loader.js";
 import { runL2Judges } from "../judges/runner.js";
 import type { LlmClient } from "../llm/types.js";
-import type { ChapterEvaluationResult, LoadedChapter, NoAiLexicon, RubricProfile } from "../types.js";
+import type { ChapterEvaluationResult, FatigueLexicon, LoadedChapter, NoAiLexicon, RubricProfile } from "../types.js";
 import { computeFinalVerdict } from "./verdict.js";
 
 export function createRunId(prefix: string): string {
@@ -25,6 +25,7 @@ export async function evaluateChapter(options: {
   readonly chapter: LoadedChapter;
   readonly profile: RubricProfile;
   readonly lexicon: NoAiLexicon;
+  readonly fatigueLexicon?: FatigueLexicon;
   readonly mode: "full" | "l1-only";
   readonly client?: LlmClient;
   readonly llmConfig?: RuntimeLlmConfig;
@@ -34,14 +35,16 @@ export async function evaluateChapter(options: {
   readonly signal?: AbortSignal;
 }): Promise<ChapterEvaluationResult> {
   const { chapter, profile, lexicon, mode, onProgress } = options;
+  const fatigueLexicon = options.fatigueLexicon ?? loadFatigueLexicon();
   const runId = createRunId("chapter");
   const createdAt = new Date().toISOString();
 
-  onProgress?.("L1: 确定性机审（可读性 / 去AI味 / 复读 / 规则）");
+  onProgress?.("L1: 确定性机审（可读性 / 去AI味 / 复读 / 规则 / 跨章疲劳）");
   const l1 = runL1Analysis({
     chapter,
     profile,
     lexicon,
+    fatigueLexicon,
     extraForbiddenTerms: options.extraForbiddenTerms,
   });
 

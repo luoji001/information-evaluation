@@ -4,11 +4,18 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   resolveInkosEvaluationDir,
+  syncArcEvaluationToInkos,
   syncBookEvaluationToInkos,
   syncChapterEvaluationToInkos,
   syncCompareEvaluationToInkos,
 } from "../src/reporters/inkos-sync.js";
-import type { BlindCompareResult, BookEvaluationResult, ChapterEvaluationResult, L1Report } from "../src/types.js";
+import type {
+  ArcEvaluationResult,
+  BlindCompareResult,
+  BookEvaluationResult,
+  ChapterEvaluationResult,
+  L1Report,
+} from "../src/types.js";
 
 const tempDirs: string[] = [];
 
@@ -264,5 +271,67 @@ describe("InkOS sidecar evaluation sync", () => {
     });
     expect(existsSync(synced.jsonPath)).toBe(true);
     expect(existsSync(synced.mdPath)).toBe(true);
+  });
+
+  it("writes arc-latest, arc-steering-latest.md, and cooldown-motifs.json under .inkos/evaluations/<bookId>", () => {
+    const inkosDir = mkdtempSync(join(tmpdir(), "inkos-arc-sync-test-"));
+    tempDirs.push(inkosDir);
+
+    const arc: ArcEvaluationResult = {
+      runId: "arc-test-1",
+      createdAt: "2026-12-26T10:00:00.000Z",
+      mode: "full",
+      profileId: "tomato-scifi",
+      bookId: "高墙与蜂群",
+      bookTitle: "算力破壁：从十分之一成本开始",
+      fromChapter: 8,
+      toChapter: 13,
+      windowSize: 6,
+      fatigue: {
+        windowSize: 6,
+        overusedMotifs: [],
+        cooldownMotifs: ["保温杯/凉盒饭", "屏幕全绿"],
+        starvedPrimaryRoles: [
+          { name: "伊莱亚斯·万斯", tier: "primary", lastSeenChapter: 3, chaptersSinceLastSeen: 10 },
+        ],
+        stalledHooks: [],
+        consecutiveHighTensionChapters: 6,
+      },
+      audit: {
+        scores: {
+          structureVariety: 5.5,
+          castAndThreadBalance: 5.0,
+          stakesAndCost: 6.0,
+          pacingBreathing: 5.2,
+          foreshadowingReadiness: 5.8,
+          overall: 5.5,
+        },
+        summary: "近六章连续在三号楼盲测循环，亟需换轨变奏。",
+        mustKeepStrengths: ["大白话技术转译与电费账本压迫感"],
+        macroIssues: [],
+        nextChapterDirectives: ["跳出三号楼考场，转入真实海外云断供商战并召回万斯视角"],
+        cooldownMotifs: ["热敏纸"],
+      },
+      steeringBrief: "# 写前弧光纠偏单\n\n## 1. 必须保持的亮点\n- 大白话比喻\n",
+    };
+
+    const synced = syncArcEvaluationToInkos({
+      inkosDir,
+      bookId: "高墙与蜂群",
+      result: arc,
+    });
+
+    expect(existsSync(synced.jsonPath)).toBe(true);
+    expect(existsSync(synced.mdPath)).toBe(true);
+    expect(existsSync(synced.steeringBriefPath)).toBe(true);
+    expect(existsSync(synced.cooldownMotifsPath)).toBe(true);
+
+    const cooldown = JSON.parse(readFileSync(synced.cooldownMotifsPath, "utf-8")) as {
+      cooldownMotifs: string[];
+      appliesToChapters: number[];
+    };
+    expect(cooldown.cooldownMotifs).toContain("热敏纸");
+    expect(cooldown.cooldownMotifs).toContain("屏幕全绿");
+    expect(cooldown.appliesToChapters).toEqual([14, 16]);
   });
 });

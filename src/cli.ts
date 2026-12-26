@@ -5,6 +5,7 @@ import {
   listInkosBooks,
   listInkosChapterRevisions,
   listInkosChapters,
+  loadInkosArcContext,
   loadInkosChapter,
   resolveInkosWorkSourceDir,
 } from "./adapters/inkos.js";
@@ -14,22 +15,41 @@ import {
   REPO_ROOT,
   listRubricProfiles,
   loadDotEnvIfExists,
+  loadFatigueLexicon,
   loadNoAiLexicon,
   loadRubricProfile,
   resolveRuntimeLlmConfig,
 } from "./config/loader.js";
 import { createLlmClient } from "./llm/factory.js";
+import { evaluateArc } from "./pipeline/evaluate-arc.js";
 import { evaluateBook } from "./pipeline/evaluate-book.js";
 import { evaluateChapter } from "./pipeline/evaluate-chapter.js";
 import {
+  syncArcEvaluationToInkos,
   syncBookEvaluationToInkos,
   syncChapterEvaluationToInkos,
   syncCompareEvaluationToInkos,
 } from "./reporters/inkos-sync.js";
-import { renderBookMarkdown, renderChapterMarkdown, renderCompareMarkdown } from "./reporters/markdown.js";
-import { renderBookTerminal, renderChapterTerminal, renderCompareTerminal } from "./reporters/terminal.js";
+import {
+  renderArcMarkdown,
+  renderBookMarkdown,
+  renderChapterMarkdown,
+  renderCompareMarkdown,
+} from "./reporters/markdown.js";
+import {
+  renderArcTerminal,
+  renderBookTerminal,
+  renderChapterTerminal,
+  renderCompareTerminal,
+} from "./reporters/terminal.js";
 import { writeRunArtifacts } from "./reporters/writer.js";
-import type { BookEvaluationResult, ChapterEvaluationResult, LoadedChapter, ProviderName } from "./types.js";
+import type {
+  ArcEvaluationResult,
+  BookEvaluationResult,
+  ChapterEvaluationResult,
+  LoadedChapter,
+  ProviderName,
+} from "./types.js";
 
 interface ParsedFlags {
   readonly positionals: string[];
@@ -106,8 +126,9 @@ function printHelp(): void {
 
 命令:
   chapter     单章质量验收（L1确定性机审 + L2四Pass深度裁判：追读/逻辑/文采/总编裁决）
+  arc         区间弧光健康体检（跨章套娃/意象冷却/角色与伏笔失衡 + 产出写前纠偏单 arc-steering-latest.md）
   compare     改稿前后正反双序盲评（AB + BA，防越改越平）
-  book        整书/区间批量体检与高频通病汇总
+  book        整书/区间批量体检与高频通病汇总（≥3章默认附带一次区间弧光体检）
   sync        将已落盘的 runs/<runId>/result.json 同步到 InkOS .inkos/evaluations/<bookId>/
   models      查看当前裁判通道（默认本地 agy CLI）可用模型列表
   profiles    查看内置题材 Rubric 档位
@@ -117,6 +138,8 @@ function printHelp(): void {
   --inkos-dir <dir>    InkOS 小说目录（默认读取 EVAL_INKOS_DIR 或 ../information-novle-harness/novels）
   --book <bookId>      InkOS 书籍 ID（如：高墙与蜂群 / 大景第一县令）
   --chapter <n>        章号（整数）
+  --window <n>         区间弧光体检窗口章数（用于 arc，默认 6）
+  --no-arc             运行 book 命令时跳过末尾区间弧光体检
   --file <path>        独立单章 .md/.txt 文件路径（不依赖 InkOS）
   --dir <path>         独立章节目录（用于 book 命令）
   --v1 <path>          旧版章节文件（用于 compare）
@@ -176,6 +199,7 @@ async function cmdChapter(flags: Record<string, string | boolean>): Promise<void
 
   const profile = loadRubricProfile(strFlag(flags, "profile"), loaded.meta.genre ?? loaded.meta.bookTitle);
   const lexicon = loadNoAiLexicon(strFlag(flags, "lexicon"));
+  const fatigueLexicon = loadFatigueLexicon(strFlag(flags, "fatigue-lexicon"));
 
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
@@ -189,6 +213,7 @@ async function cmdChapter(flags: Record<string, string | boolean>): Promise<void
     chapter: loaded,
     profile,
     lexicon,
+    fatigueLexicon,
     mode: l1Only ? "l1-only" : "full",
     client,
     llmConfig,
@@ -371,6 +396,19 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
 
   const profile = loadRubricProfile(strFlag(flags, "profile"), genreHint ?? bookTitle);
   const lexicon = loadNoAiLexicon(strFlag(flags, "lexicon"));
+  const fatigueLexicon = loadFatigueLexicon(strFlag(flags, "fatigue-lexicon"));
+  const noArc = boolFlag(flags, "no-arc");
+  const windowArg = numFlag(flags, "window") ?? profile.arcThresholds?.windowChapters ?? 6;
+  const arcContext =
+    !noArc && book && inkosDir && chapters.length >= 3
+      ? loadInkosArcContext({
+          inkosDir,
+          bookId: book,
+          toChapter: chapters[chapters.length - 1]!.meta.chapterNumber,
+          window: Math.min(windowArg, chapters.length),
+        })
+      : undefined;
+
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
     model: strFlag(flags, "model"),
@@ -385,6 +423,9 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
     chapters,
     profile,
     lexicon,
+    fatigueLexicon,
+    arcContext,
+    includeArcAudit: !noArc && chapters.length >= 3,
     mode: l1Only ? "l1-only" : "full",
     client,
     llmConfig,
@@ -421,6 +462,84 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
   }
 }
 
+async function cmdArc(flags: Record<string, string | boolean>): Promise<void> {
+  const book = strFlag(flags, "book");
+  if (!book) {
+    throw new Error("请提供 --book <bookId> 以执行区间弧光体检");
+  }
+  const inkosDir = resolveDefaultInkosDir(flags);
+  const toChapter = numFlag(flags, "to");
+  const l1Only = boolFlag(flags, "l1-only");
+  const jsonOnly = boolFlag(flags, "json");
+  const noSave = boolFlag(flags, "no-save");
+  const noSync = boolFlag(flags, "no-sync");
+
+  const tempContext = loadInkosArcContext({
+    inkosDir,
+    bookId: book,
+    toChapter,
+    window: numFlag(flags, "window") ?? 6,
+  });
+  const profile = loadRubricProfile(strFlag(flags, "profile"), tempContext.genre ?? tempContext.bookTitle);
+  const desiredWindow = numFlag(flags, "window") ?? profile.arcThresholds?.windowChapters ?? 6;
+  const context =
+    desiredWindow === tempContext.windowChapters.length
+      ? tempContext
+      : loadInkosArcContext({
+          inkosDir,
+          bookId: book,
+          toChapter,
+          window: desiredWindow,
+        });
+
+  const fatigueLexicon = loadFatigueLexicon(strFlag(flags, "fatigue-lexicon"));
+  const llmConfig = resolveRuntimeLlmConfig({
+    provider: resolveProvider(flags),
+    model: strFlag(flags, "model"),
+    agyCommand: strFlag(flags, "agy-command"),
+    timeoutMs: numFlag(flags, "timeout-ms"),
+  });
+  const client = l1Only ? undefined : createLlmClient(llmConfig);
+
+  const result = await evaluateArc({
+    context,
+    profile,
+    fatigueLexicon,
+    mode: l1Only ? "l1-only" : "full",
+    client,
+    llmConfig,
+    onProgress: jsonOnly ? undefined : (stage) => console.error(`[arc] ${stage}`),
+  });
+
+  const md = renderArcMarkdown(result);
+  const saved = noSave
+    ? undefined
+    : writeRunArtifacts({
+        runId: result.runId,
+        jsonPayload: result,
+        markdown: md,
+        outDir: strFlag(flags, "out-dir"),
+      });
+
+  const synced =
+    !noSave && !noSync
+      ? syncArcEvaluationToInkos({
+          inkosDir,
+          bookId: book,
+          result,
+        })
+      : undefined;
+
+  if (jsonOnly) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    const destNote = [saved?.dir, synced ? `写前纠偏同步: ${synced.steeringBriefPath}` : undefined]
+      .filter(Boolean)
+      .join(" | ");
+    console.log(renderArcTerminal(result, destNote || undefined));
+  }
+}
+
 function cmdSync(flags: Record<string, string | boolean>): void {
   const runId = strFlag(flags, "run");
   if (!runId) {
@@ -431,8 +550,23 @@ function cmdSync(flags: Record<string, string | boolean>): void {
   if (!existsSync(jsonPath)) {
     throw new Error(`找不到评测结果文件: ${jsonPath}`);
   }
-  const parsed = JSON.parse(readFileSync(jsonPath, "utf-8")) as BookEvaluationResult | ChapterEvaluationResult;
+  const parsed = JSON.parse(readFileSync(jsonPath, "utf-8")) as
+    | BookEvaluationResult
+    | ChapterEvaluationResult
+    | ArcEvaluationResult;
   const inkosDir = resolveDefaultInkosDir(flags);
+
+  if ("steeringBrief" in parsed && "fatigue" in parsed) {
+    const bookId = strFlag(flags, "book") ?? parsed.bookId;
+    if (!bookId) throw new Error("无法识别 bookId，请通过 --book <bookId> 指定");
+    const synced = syncArcEvaluationToInkos({ inkosDir, bookId, result: parsed });
+    console.log(`已同步区间弧光体检 (第 ${parsed.fromChapter}–${parsed.toChapter} 章) -> ${synced.baseDir}`);
+    console.log(`  - ${synced.jsonPath}`);
+    console.log(`  - ${synced.mdPath}`);
+    console.log(`  - ${synced.steeringBriefPath}`);
+    console.log(`  - ${synced.cooldownMotifsPath}`);
+    return;
+  }
 
   if ("chapters" in parsed && Array.isArray(parsed.chapters)) {
     const bookId = strFlag(flags, "book") ?? parsed.bookId;
@@ -508,6 +642,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "chapter") await cmdChapter(flags);
+  else if (cmd === "arc") await cmdArc(flags);
   else if (cmd === "compare") await cmdCompare(flags);
   else if (cmd === "book") await cmdBook(flags);
   else if (cmd === "sync") cmdSync(flags);

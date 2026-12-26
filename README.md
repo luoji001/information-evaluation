@@ -50,30 +50,45 @@ pnpm eval compare --book 高墙与蜂群 --chapter 1
 pnpm eval compare --v1 ./v1.md --v2 ./v2.md --profile tomato-lishi
 ```
 
-### 4. 整书/区间批量体检
+### 4. 区间弧光健康体检（写前纠偏）
+
+```bash
+# 仅跑 L1 跨章疲劳与角色/伏笔离线仪表盘（0 Token）
+pnpm eval arc --book 高墙与蜂群 --window 6 --l1-only
+
+# 完整区间弧光体检（L1 疲劳仪表盘 + 1 次首席主编 Pass，自动同步 arc-steering-latest.md）
+pnpm eval arc --book 高墙与蜂群 --window 6 --model gemini-4-neon-high
+```
+
+### 5. 整书/区间批量体检
 
 ```bash
 pnpm eval book --book 高墙与蜂群 --from 1 --to 5 --l1-only
 pnpm eval book --book 高墙与蜂群 --from 1 --to 5
+# 跳过末尾自动区间弧光体检时加 --no-arc
 ```
 
 ---
 
 ## 评测架构与门禁退出码
 
-1. **L1 确定性代码机审（0 Token）**：字数窗、手机端段落墙、对话占比、九维去 AI 味（含对白机械度）、章内/跨章 8-gram 复读注水、占位符/截断/脱敏禁词扫描。
+1. **L1 确定性代码机审（0 Token）**：字数窗、手机端段落墙、对话占比、九维去 AI 味（含对白机械度）、章内/跨章 8-gram 复读注水、占位符/截断/脱敏禁词扫描，以及**跨章疲劳与失衡分析（通用爽文套路簇冷却 + 书籍自适应动态高频具象词提取 + 主要角色离线/活跃伏笔停滞仪表盘，离线告警不扣单章 L1 分）**。
 2. **L2 四 Pass 独立裁判（写评分离 + 原文引用强校验）**：
-   - `Pass 1`：读者追读吸引力（开篇前 300 字 Hook / 中段推进 / 爽点波峰 / 末 200 字断章钩子 / 劝退风险）
-   - `Pass 2`：逻辑与长篇连续性（章内因果 / 人物动机 / 跨章设定状态核查 / 智商在线度）
-   - `Pass 3`：文采与深层去 AI 味（画面感 Showing vs Telling / 对白鲜活度 / 节奏张力 / 反结构性 AI 味）
-   - `Pass 4`：总编裁决（Top 1–3 必改处方 + 必须保留的亮点清单）
+   - `Pass 1`：读者追读吸引力（开篇前 300 字 Hook / 中段推进 / 爽点波峰 / 末 200 字断章钩子 / **跨章新鲜度与结构变奏 `freshnessAndVariation`**）
+   - `Pass 2`：逻辑与长篇连续性（章内因果 / 人物动机 / 跨章设定状态核查 / 智商与主角代价真实度；确凿硬物理穿帮与反派无动机降智定级 `severe` 阻断）
+   - `Pass 3`：文采与深层去 AI 味（画面感 / 对白鲜活度与配角去工具人 / 节奏张力 / 主角温度与冷却意象防复读）
+   - `Pass 4`：总编裁决（Top 1–3 必改处方 + 强制锁定必须保留的亮点基因清单）
+   - **区间弧光体检 Pass（`eval arc` / `eval book`）**：仅耗 1 次 LLM 调用，汇总近 6 章结构摘要、L1 疲劳仪表盘、伏笔池与未来卷纲，产出面向下一阶段的写前规划纠偏单。
    - 所有模型引用的 `quote` 均经代码回溯校验原文，标注 `quoteVerified`，杜绝幻觉指控。
 3. **双份落盘（历史归档 + InkOS 写作侧固定出口）**：
    - 历史归档：每次运行自动保存至 `runs/<runId>/result.json` 与 `runs/<runId>/report.md`。
    - 写作侧固定同步出口（评测 InkOS `--book` 时默认开启，可用 `--no-sync` 关闭）：同步镜像到 `<inkosDir>/.inkos/evaluations/<bookId>/`（已被 `.gitignore` 忽略，不触碰 `works/<bookId>/source/` 版本追踪），包含：
      - `book-latest.json` / `book-latest.md`（整书最新结果）
+     - `arc-latest.json` / `arc-latest.md`（区间弧光体检最新完整报告）
+     - `arc-steering-latest.md`（专供写作侧规划器写前读取的精简纠偏单：必须保持亮点 + 冷却禁用清单 + 角色/伏笔召回 + 下 1–3 章强制变奏指令）
+     - `cooldown-motifs.json`（机器可读的跨章冷却意象与失衡数据）
      - `chapters/<000N>.json` / `<000N>.md`（每章最新完整验收）
-     - `chapters/<000N>.revise-brief.md`（专供 `inkos revise` / 写作 Agent 直接读取的精简改稿单：门禁结论 + Top 必改项 + L1 硬门槛 + 必须保留的亮点）
+     - `chapters/<000N>.revise-brief.md`（专供 `inkos revise` / 写作 Agent 直接读取的精简改稿单：门禁结论 + Top 必改项 + L1 硬门槛 + 冷却替换提示 + 必须保留的亮点）
      - `comparisons/<000N>-latest.{json,md}`（双盲改稿对比最新结果）
    - 已有历史 run 也可随时补同步：`pnpm eval sync --run <runId>`。
 4. **门禁退出码（`eval chapter`）**：

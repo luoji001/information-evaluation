@@ -1,13 +1,17 @@
+import type { LoadedInkosArcContext } from "../adapters/inkos.js";
 import { mean, round2 } from "../analyzers/text-utils.js";
-import type { RuntimeLlmConfig } from "../config/loader.js";
+import { loadFatigueLexicon, type RuntimeLlmConfig } from "../config/loader.js";
 import type { LlmClient } from "../llm/types.js";
 import type {
+  ArcEvaluationResult,
   BookEvaluationResult,
   ChapterEvaluationResult,
+  FatigueLexicon,
   LoadedChapter,
   NoAiLexicon,
   RubricProfile,
 } from "../types.js";
+import { evaluateArc } from "./evaluate-arc.js";
 import { createRunId, evaluateChapter } from "./evaluate-chapter.js";
 
 export async function evaluateBook(options: {
@@ -16,6 +20,9 @@ export async function evaluateBook(options: {
   readonly chapters: readonly LoadedChapter[];
   readonly profile: RubricProfile;
   readonly lexicon: NoAiLexicon;
+  readonly fatigueLexicon?: FatigueLexicon;
+  readonly arcContext?: LoadedInkosArcContext;
+  readonly includeArcAudit?: boolean;
   readonly mode: "full" | "l1-only";
   readonly client?: LlmClient;
   readonly llmConfig?: RuntimeLlmConfig;
@@ -24,6 +31,7 @@ export async function evaluateBook(options: {
   readonly signal?: AbortSignal;
 }): Promise<BookEvaluationResult> {
   const { bookId, bookTitle, chapters, profile, lexicon, mode, onProgress } = options;
+  const fatigueLexicon = options.fatigueLexicon ?? loadFatigueLexicon();
   const runId = createRunId("book");
   const createdAt = new Date().toISOString();
 
@@ -36,6 +44,7 @@ export async function evaluateBook(options: {
       chapter: ch,
       profile,
       lexicon,
+      fatigueLexicon,
       mode,
       client: options.client,
       llmConfig: options.llmConfig,
@@ -96,6 +105,22 @@ export async function evaluateBook(options: {
     .sort((a, b) => b.count - a.count)
     .slice(0, 12);
 
+  let arcAudit: ArcEvaluationResult | undefined;
+  const shouldRunArc = options.includeArcAudit ?? chapters.length >= 3;
+  if (shouldRunArc && options.arcContext) {
+    onProgress?.("开始执行区间弧光体检（Arc Audit）...");
+    arcAudit = await evaluateArc({
+      context: options.arcContext,
+      profile,
+      fatigueLexicon,
+      mode,
+      client: options.client,
+      llmConfig: options.llmConfig,
+      onProgress: (sub) => onProgress?.(`[arc] ${sub}`),
+      signal: options.signal,
+    });
+  }
+
   return {
     runId,
     createdAt,
@@ -118,5 +143,6 @@ export async function evaluateBook(options: {
     },
     chapters: results,
     topRecurringIssues,
+    arcAudit,
   };
 }

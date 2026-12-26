@@ -1,3 +1,4 @@
+import { resolveArcThresholds } from "../analyzers/arc-fatigue.js";
 import { round2 } from "../analyzers/text-utils.js";
 import type { FinalVerdict, L1Report, L2Report, RubricProfile, VerdictStatus } from "../types.js";
 
@@ -117,6 +118,8 @@ export function computeFinalVerdict(options: {
   }
 
   // Check REVISE conditions if not already REJECT
+  const minFreshness = resolveArcThresholds(profile).minFreshnessForPass;
+  const freshnessScore = l2.retention.scores.freshnessAndVariation;
   if (status !== "REJECT") {
     if (overallScore < profile.thresholds.passOverall) {
       status = "REVISE";
@@ -125,6 +128,10 @@ export function computeFinalVerdict(options: {
     if (minDim < profile.thresholds.minDimensionForPass) {
       status = "REVISE";
       reasons.push(`存在待补齐短板维度（最低维 ${minDim} < ${profile.thresholds.minDimensionForPass}）`);
+    }
+    if (freshnessScore !== undefined && freshnessScore < minFreshness) {
+      status = "REVISE";
+      reasons.push(`跨章新鲜度与结构变奏不足（${round2(freshnessScore)} < ${minFreshness}），疑似连续套娃`);
     }
     if (severeIssueCount > profile.thresholds.maxSevereIssuesForPass) {
       status = "REVISE";

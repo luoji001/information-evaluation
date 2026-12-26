@@ -17,6 +17,7 @@ export const RetentionPassSchema = z.object({
     midProgression: ScoreField,
     climaxAndPayoff: ScoreField,
     cliffhanger: ScoreField,
+    freshnessAndVariation: ScoreField,
     overall: ScoreField,
   }),
   summary: z.string().min(1),
@@ -82,6 +83,39 @@ export const BlindCompareRoundSchema = z.object({
   bStrengths: z.array(z.string()),
 });
 
+export const ArcAuditPassSchema = z.object({
+  scores: z.object({
+    structureVariety: ScoreField,
+    castAndThreadBalance: ScoreField,
+    stakesAndCost: ScoreField,
+    pacingBreathing: ScoreField,
+    foreshadowingReadiness: ScoreField,
+    overall: ScoreField,
+  }),
+  summary: z.string().min(1),
+  mustKeepStrengths: z.array(z.string()),
+  macroIssues: z.array(
+    z.object({
+      severity: SeveritySchema,
+      category: z.enum([
+        "structure_repetition",
+        "cast_imbalance",
+        "hook_stall",
+        "stakes_and_cost",
+        "pacing_fatigue",
+        "foreshadowing_gap",
+        "motif_overuse",
+      ]),
+      title: z.string().min(1),
+      detail: z.string().min(1),
+      affectedChapters: z.array(z.number().int().min(1)),
+      steeringAction: z.string().min(1),
+    }),
+  ),
+  nextChapterDirectives: z.array(z.string()),
+  cooldownMotifs: z.array(z.string()),
+});
+
 const EVIDENCE_ISSUE_JSON_SCHEMA = {
   type: "object",
   properties: {
@@ -104,9 +138,13 @@ export const RETENTION_JSON_SCHEMA: Record<string, unknown> = {
         midProgression: { type: "number", description: "中段实质剧情推进与反注水，0-10" },
         climaxAndPayoff: { type: "number", description: "爽点/反转/情绪波峰密度与兑现感，0-10" },
         cliffhanger: { type: "number", description: "章末200字断章钩子与翻页驱动力，0-10" },
+        freshnessAndVariation: {
+          type: "number",
+          description: "跨章新鲜度与结构变奏（对照前文结构指纹，避免同一场景/破局/打脸分镜连续套娃，独立单章按章内变奏评），0-10",
+        },
         overall: { type: "number", description: "读者追读吸引力综合分，0-10" },
       },
-      required: ["openingHook", "midProgression", "climaxAndPayoff", "cliffhanger", "overall"],
+      required: ["openingHook", "midProgression", "climaxAndPayoff", "cliffhanger", "freshnessAndVariation", "overall"],
     },
     summary: { type: "string", description: "站在挑剔付费读者角度的一段总评（80-160字）" },
     strengths: {
@@ -235,4 +273,73 @@ export const BLIND_COMPARE_JSON_SCHEMA: Record<string, unknown> = {
     bStrengths: { type: "array", items: { type: "string" }, description: "版本B相对更强的1-3点" },
   },
   required: ["winner", "retentionWinner", "logicWinner", "proseWinner", "reasoning", "aStrengths", "bStrengths"],
+};
+
+export const ARC_AUDIT_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    scores: {
+      type: "object",
+      properties: {
+        structureVariety: { type: "number", description: "近阶段场景/冲突/破局/爽点结构的多样性与反套娃度，0-10" },
+        castAndThreadBalance: { type: "number", description: "核心角色出场均衡度、反派层次与明暗双线咬合度，0-10" },
+        stakesAndCost: { type: "number", description: "博弈风险、主角真实代价/挫折感与两难取舍厚度，0-10" },
+        pacingBreathing: { type: "number", description: "张弛节奏与人物日常烟火气呼吸感，0-10" },
+        foreshadowingReadiness: { type: "number", description: "对照后续大纲关键节点，当前是否提前埋下足够的人物与事件草蛇灰线，0-10" },
+        overall: { type: "number", description: "区间长篇叙事健康度综合分，0-10" },
+      },
+      required: [
+        "structureVariety",
+        "castAndThreadBalance",
+        "stakesAndCost",
+        "pacingBreathing",
+        "foreshadowingReadiness",
+        "overall",
+      ],
+    },
+    summary: { type: "string", description: "120-220字宏观总编体检结论，直指当前区间最突出的长处与结构病灶" },
+    mustKeepStrengths: {
+      type: "array",
+      items: { type: "string" },
+      description: "2-4条当前区间表现极佳、下阶段写作必须原样保持的核心亮点",
+    },
+    macroIssues: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          severity: { type: "string", enum: ["severe", "medium", "mild"] },
+          category: {
+            type: "string",
+            enum: [
+              "structure_repetition",
+              "cast_imbalance",
+              "hook_stall",
+              "stakes_and_cost",
+              "pacing_fatigue",
+              "foreshadowing_gap",
+              "motif_overuse",
+            ],
+          },
+          title: { type: "string", description: "简短问题标题（18字以内）" },
+          detail: { type: "string", description: "基于多章事实的宏观诊断分析" },
+          affectedChapters: { type: "array", items: { type: "integer" } },
+          steeringAction: { type: "string", description: "针对未来1-3章的具体、可执行写前纠偏措施" },
+        },
+        required: ["severity", "category", "title", "detail", "affectedChapters", "steeringAction"],
+      },
+      description: "按严重度排序的 1-6 条跨章宏观问题（无明显问题时可留空）",
+    },
+    nextChapterDirectives: {
+      type: "array",
+      items: { type: "string" },
+      description: "给下一阶段（未来1-3章）规划器的 3-5 条硬性可执行创作指令，直接、具体、不空泛",
+    },
+    cooldownMotifs: {
+      type: "array",
+      items: { type: "string" },
+      description: "未来 3-5 章建议暂停/冷却的透支意象、道具、微动作或固定套路（每项简短明确）",
+    },
+  },
+  required: ["scores", "summary", "mustKeepStrengths", "macroIssues", "nextChapterDirectives", "cooldownMotifs"],
 };

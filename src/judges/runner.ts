@@ -36,7 +36,7 @@ export async function runL2Judges(options: RunL2Options): Promise<L2Report> {
 
   const runRetention = async () => {
     onProgress?.(`Pass 1/4: 读者追读吸引力 (${llmConfig.passModels.retention})`);
-    const { systemPrompt, userPrompt } = buildRetentionPrompt(chapter, profile);
+    const { systemPrompt, userPrompt } = buildRetentionPrompt(chapter, profile, l1);
     return client.generateStructured({
       model: llmConfig.passModels.retention,
       systemPrompt,
