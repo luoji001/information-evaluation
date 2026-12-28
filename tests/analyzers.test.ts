@@ -109,4 +109,23 @@ describe("L1 deterministic analyzers", () => {
     expect(report.noai.totalScore).toBeGreaterThan(8);
     expect(report.issues.some((i) => i.code === "modern_broadcast_slop")).toBe(true);
   });
+
+  it("flags Fanqie platform safety violations (external links, unsegmented walls, high-risk ambiguity phrases)", () => {
+    const risky = [
+      "老陆把接口用力插死，眉头皱成一团：“哪怕漏掉百分之一的暗病，今天全得完蛋。”",
+      "右侧功耗曲线像受惊的蛇一样猛地抬头，笔直捅向那条红得发紫的上限。",
+      "更多资料请访问 https://example.com/promo 或加微信 abc123 领取。",
+    ].join("\n\n");
+
+    const report = runL1Analysis({ chapter: makeChapter(risky), profile, lexicon });
+    expect(report.rules.externalLinkHits?.length).toBeGreaterThanOrEqual(2);
+    expect(report.rules.platformSafetyHits).toEqual(expect.arrayContaining(["插死", "暗病"]));
+    expect(report.issues.some((i) => i.code === "external_link_or_ad" && i.severity === "severe")).toBe(true);
+    expect(report.issues.some((i) => i.code === "platform_safety_risk_phrase" && i.severity === "medium")).toBe(true);
+
+    const wall = "陈屿核对完测试板卡的供电读数后立刻换上新批次芯片继续压测。".repeat(35);
+    const wallReport = runL1Analysis({ chapter: makeChapter(wall), profile, lexicon });
+    expect(wallReport.rules.unsegmentedContent).toBe(true);
+    expect(wallReport.issues.some((i) => i.code === "unsegmented_content" && i.severity === "severe")).toBe(true);
+  });
 });

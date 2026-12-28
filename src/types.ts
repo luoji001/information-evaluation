@@ -220,6 +220,9 @@ export interface RulesMetrics {
   readonly forbiddenHits: readonly string[];
   readonly placeholderHits: readonly string[];
   readonly truncatedEnding: boolean;
+  readonly externalLinkHits?: readonly string[];
+  readonly platformSafetyHits?: readonly string[];
+  readonly unsegmentedContent?: boolean;
 }
 
 export interface MotifFatigueEntry {
