@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import type { FatigueLexicon, NoAiLexicon, ProviderName, RubricProfile } from "../types.js";
+import { NarrativeStyleSchema, type FatigueLexicon, type NoAiLexicon, type ProviderName, type RubricProfile } from "../types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, "../..");
@@ -20,10 +20,45 @@ export function loadDotEnvIfExists(): void {
   }
 }
 
+const MotifClusterSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  patterns: z.array(z.string().min(1)),
+  maxChaptersInWindow: z.number().int().min(1),
+  cooldownAdvice: z.string().min(1),
+});
+
+const RetentionCriteriaSchema = z.object({
+  readerPersona: z.string().min(1).optional(),
+  payoffLabel: z.string().min(1).optional(),
+  payoffAnchors: z.string().min(1).optional(),
+  cliffhangerAnchors: z.string().min(1).optional(),
+  freshnessExamples: z.string().min(1).optional(),
+  antiPatternNote: z.string().min(1).optional(),
+});
+
+const ArcAuditCriteriaSchema = z.object({
+  structureExamples: z.string().min(1).optional(),
+  keepStrengthExamples: z.string().min(1).optional(),
+  directiveExamples: z.string().min(1).optional(),
+  fallbackDirectives: z.array(z.string().min(1)).optional(),
+});
+
+const RubricLexiconOverridesSchema = z.object({
+  extraDomainKeepWords: z.array(z.string().min(1)).optional(),
+  extraForbiddenTerms: z.array(z.string().min(1)).optional(),
+  disableDefaultForbiddenTerms: z.boolean().optional(),
+  extraMotifClusters: z.array(MotifClusterSchema).optional(),
+  disabledMotifClusterIds: z.array(z.string().min(1)).optional(),
+  extraHighTensionSignals: z.array(z.string().min(1)).optional(),
+  extraBreathingSignals: z.array(z.string().min(1)).optional(),
+});
+
 const RubricProfileSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   description: z.string(),
+  narrativeStyle: NarrativeStyleSchema.optional(),
   genreHints: z.array(z.string()),
   weights: z.object({
     retention: z.number().min(0).max(1),
@@ -64,20 +99,15 @@ const RubricProfileSchema = z.object({
     })
     .optional(),
   preserveStrengths: z.array(z.string()).optional(),
+  retentionCriteria: RetentionCriteriaSchema.optional(),
+  arcAuditCriteria: ArcAuditCriteriaSchema.optional(),
+  lexiconOverrides: RubricLexiconOverridesSchema.optional(),
   genreGuidance: z.string(),
 });
 
 const FatigueLexiconSchema = z.object({
   version: z.string(),
-  motifClusters: z.array(
-    z.object({
-      id: z.string().min(1),
-      label: z.string().min(1),
-      patterns: z.array(z.string().min(1)),
-      maxChaptersInWindow: z.number().int().min(1),
-      cooldownAdvice: z.string().min(1),
-    }),
-  ),
+  motifClusters: z.array(MotifClusterSchema),
   highTensionSignals: z.array(z.string()),
   breathingSignals: z.array(z.string()),
   dynamicStopwords: z.array(z.string()),
@@ -107,12 +137,17 @@ export function listRubricProfiles(): RubricProfile[] {
   });
 }
 
-export function loadRubricProfile(profileId?: string, genreHint?: string): RubricProfile {
+export function loadRubricProfile(
+  profileId?: string,
+  genreHint?: string,
+  bookEvalProfile?: string,
+): RubricProfile {
   const profiles = listRubricProfiles();
   if (profiles.length === 0) {
     throw new Error("No rubric profiles found under config/rubrics/");
   }
 
+  // 1. Explicit CLI/caller profile override always wins
   if (profileId && profileId !== "auto") {
     const exact = profiles.find((p) => p.id === profileId);
     if (!exact) {
@@ -121,17 +156,87 @@ export function loadRubricProfile(profileId?: string, genreHint?: string): Rubri
     return exact;
   }
 
+  // 2. Book-declared evalProfile in book.json (explicit binding beats fuzzy genre matching)
+  const declared = bookEvalProfile?.trim();
+  if (declared && declared !== "auto") {
+    const exact = profiles.find((p) => p.id === declared);
+    if (!exact) {
+      throw new Error(
+        `Unknown book evalProfile "${declared}". Available: ${profiles.map((p) => p.id).join(", ")}`,
+      );
+    }
+    return exact;
+  }
+
+  // 3. Fallback: longest-hint match against genreHint so specific hints beat short generic ones
   if (genreHint) {
     const normalized = genreHint.toLowerCase();
+    let bestProfile: RubricProfile | undefined;
+    let bestHintLen = 0;
     for (const profile of profiles) {
       if (profile.id === "default") continue;
-      if (profile.genreHints.some((hint) => normalized.includes(hint.toLowerCase()))) {
-        return profile;
+      for (const hint of profile.genreHints) {
+        const lowerHint = hint.toLowerCase();
+        if (lowerHint && normalized.includes(lowerHint) && lowerHint.length > bestHintLen) {
+          bestHintLen = lowerHint.length;
+          bestProfile = profile;
+        }
       }
     }
+    if (bestProfile) return bestProfile;
   }
 
   return profiles.find((p) => p.id === "default") ?? profiles[0]!;
+}
+
+export function resolveEffectiveFatigueLexicon(
+  base: FatigueLexicon,
+  profile: RubricProfile,
+): FatigueLexicon {
+  const ov = profile.lexiconOverrides;
+  if (!ov) return base;
+
+  const disabledIds = new Set(ov.disabledMotifClusterIds ?? []);
+  const clusterMap = new Map<string, FatigueLexicon["motifClusters"][number]>();
+  for (const cluster of base.motifClusters) {
+    if (!disabledIds.has(cluster.id)) {
+      clusterMap.set(cluster.id, cluster);
+    }
+  }
+  for (const extra of ov.extraMotifClusters ?? []) {
+    if (!disabledIds.has(extra.id)) {
+      clusterMap.set(extra.id, extra);
+    }
+  }
+
+  return {
+    version: base.version,
+    motifClusters: Array.from(clusterMap.values()),
+    highTensionSignals: Array.from(new Set([...base.highTensionSignals, ...(ov.extraHighTensionSignals ?? [])])),
+    breathingSignals: Array.from(new Set([...base.breathingSignals, ...(ov.extraBreathingSignals ?? [])])),
+    dynamicStopwords: base.dynamicStopwords,
+    domainKeepWords: Array.from(
+      new Set([...(base.domainKeepWords ?? []), ...(ov.extraDomainKeepWords ?? [])]),
+    ),
+  };
+}
+
+export function resolveEffectiveForbiddenTerms(options: {
+  readonly baseLexicon: NoAiLexicon;
+  readonly profile: RubricProfile;
+  readonly bookForbiddenTerms?: readonly string[];
+  readonly extraForbiddenTerms?: readonly string[];
+}): string[] {
+  const ov = options.profile.lexiconOverrides;
+  const baseTerms = ov?.disableDefaultForbiddenTerms ? [] : options.baseLexicon.defaultForbiddenTerms;
+  return Array.from(
+    new Set([
+      ...baseTerms,
+      ...(ov?.extraForbiddenTerms ?? []),
+      ...(options.bookForbiddenTerms ?? []),
+      ...(options.extraForbiddenTerms ?? []),
+    ].map((t) => t.trim()).filter(Boolean)),
+  );
 }
 
 export function loadNoAiLexicon(customPath?: string): NoAiLexicon {

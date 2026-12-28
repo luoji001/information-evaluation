@@ -2,6 +2,7 @@
   "id": "default",
   "name": "通用中文连载小说",
   "description": "适用于大多数中文网文与长篇连载的均衡验收标准。",
+  "narrativeStyle": "commercial-serial",
   "genreHints": [],
   "weights": {
     "retention": 0.35,

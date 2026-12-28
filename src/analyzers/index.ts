@@ -1,3 +1,4 @@
+import { resolveEffectiveForbiddenTerms } from "../config/loader.js";
 import type { FatigueLexicon, L1Report, LoadedChapter, NoAiLexicon, RubricProfile } from "../types.js";
 import { analyzeArcFatigueForChapter } from "./arc-fatigue.js";
 import { analyzeNoAi } from "./noai.js";
@@ -22,7 +23,15 @@ export function runL1Analysis(options: {
     chapter.storyContext?.previousChapters ?? [],
     profile,
   );
-  const rulesRes = analyzeRules(chapter.content, lexicon, extraForbiddenTerms);
+  const effectiveForbiddenTerms = resolveEffectiveForbiddenTerms({
+    baseLexicon: lexicon,
+    profile,
+    bookForbiddenTerms: chapter.storyContext?.bookForbiddenTerms,
+    extraForbiddenTerms,
+  });
+  const rulesRes = analyzeRules(chapter.content, lexicon, effectiveForbiddenTerms, {
+    disableDefaultForbiddenTerms: true,
+  });
   const fatigueRes = fatigueLexicon
     ? analyzeArcFatigueForChapter({ chapter, profile, fatigueLexicon })
     : undefined;

@@ -1,3 +1,4 @@
+import { resolveEffectiveFatigueLexicon } from "../config/loader.js";
 import type {
   ArcFatigueMetrics,
   ArcThresholds,
@@ -290,6 +291,7 @@ function computeRoleStarvation(options: {
 
   const starved: RoleStarvationItem[] = [];
   for (const role of roleRoster.primary) {
+    if (role.retired) continue;
     let lastSeen: number | null = null;
 
     // Check summaries across full written history first
@@ -416,11 +418,12 @@ export function analyzeArcFatigueForWindow(options: {
     roleRoster,
     properNounSources,
     profile,
-    fatigueLexicon,
+    fatigueLexicon: baseFatigueLexicon,
     includeCurrentInIssues,
     respectFullWindow,
   } = options;
 
+  const fatigueLexicon = resolveEffectiveFatigueLexicon(baseFatigueLexicon, profile);
   const thresholds = resolveArcThresholds(profile);
   const effectiveWindow = respectFullWindow
     ? [...windowChapters]

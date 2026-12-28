@@ -16,9 +16,14 @@ interface InkosBookJson {
   readonly title?: string;
   readonly platform?: string;
   readonly genre?: string;
+  readonly evalProfile?: string;
   readonly chapterWordCount?: number;
   readonly minChapterLength?: number;
   readonly maxChapterLength?: number;
+}
+
+interface InkosBookRulesJson {
+  readonly forbiddenTerms?: readonly string[];
 }
 
 interface InkosChapterSummaryRaw {
@@ -60,6 +65,7 @@ export interface LoadedInkosArcContext {
   readonly bookId: string;
   readonly bookTitle: string;
   readonly genre?: string;
+  readonly evalProfile?: string;
   readonly fromChapter: number;
   readonly toChapter: number;
   readonly windowChapters: readonly PreviousChapterSnippet[];
@@ -343,34 +349,57 @@ function buildRoleAliases(name: string): string[] {
   return Array.from(aliases);
 }
 
+const RETIRED_ROLE_DIR_RE = /(?:退场|已离职|离职|已淘汰|淘汰|已故|归档|retired|exited|inactive|archive)/i;
+const RETIRED_ROLE_STATUS_RE =
+  /(?:当前状态|角色状态|在场状态|在职状态|状态|status)\s*[:：]\s*[^\n]{0,16}(?:已离职|已淘汰|已退场|已退出|已出局|已调离|已故|已死亡|retired|exited|inactive)/i;
+
+function loadBookForbiddenTerms(sourceDir: string): string[] | undefined {
+  const rulesJsonPath = join(sourceDir, "story", "book_rules.json");
+  if (!existsSync(rulesJsonPath)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(rulesJsonPath, "utf-8")) as InkosBookRulesJson;
+    if (!Array.isArray(parsed?.forbiddenTerms)) return undefined;
+    const cleaned = parsed.forbiddenTerms
+      .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+      .map((t) => t.trim());
+    return cleaned.length > 0 ? Array.from(new Set(cleaned)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function loadRoleRoster(sourceDir: string): RoleRoster {
   const rolesRoot = join(sourceDir, "story", "roles");
   const primary: RoleRosterEntry[] = [];
   const secondary: RoleRosterEntry[] = [];
   if (!existsSync(rolesRoot)) return { primary, secondary };
 
-  const walk = (dir: string, inheritedTier?: "primary" | "secondary") => {
+  const walk = (dir: string, inheritedTier?: "primary" | "secondary", inheritedRetired = false) => {
     const entries = readdirSync(dir).sort();
     for (const entry of entries) {
       const full = join(dir, entry);
       const st = statSync(full);
       if (st.isDirectory()) {
         const lower = entry.toLowerCase();
+        const dirRetired = inheritedRetired || RETIRED_ROLE_DIR_RE.test(entry);
         const tier: "primary" | "secondary" | undefined =
           entry.includes("主要") || lower.includes("primary") || lower.includes("main")
             ? "primary"
             : entry.includes("次要") || lower.includes("secondary") || lower.includes("supporting")
               ? "secondary"
               : inheritedTier;
-        walk(full, tier);
+        walk(full, tier, dirRetired);
       } else if (entry.endsWith(".md")) {
         const name = basename(entry, ".md").trim();
         if (!name) continue;
         const tier = inheritedTier ?? "secondary";
+        const headText = readTextIfExists(full, 600) ?? "";
+        const retired = inheritedRetired || RETIRED_ROLE_STATUS_RE.test(headText);
         const item: RoleRosterEntry = {
           name,
           tier,
           aliases: buildRoleAliases(name),
+          ...(retired ? { retired: true } : {}),
         };
         if (tier === "primary") primary.push(item);
         else secondary.push(item);
@@ -531,6 +560,7 @@ export function loadInkosChapter(options: {
     pendingHooks: loadPendingHooksText(sourceDir, options.chapterNumber),
     structuredHooks,
     bookRules: readTextIfExists(join(sourceDir, "story", "book_rules.md"), 3500),
+    bookForbiddenTerms: loadBookForbiddenTerms(sourceDir),
     styleGuide: readTextIfExists(join(sourceDir, "story", "style_guide.md"), 3000),
     roleCards: loadRoleCards(sourceDir),
     roleRoster,
@@ -543,6 +573,7 @@ export function loadInkosChapter(options: {
     bookTitle: bookJson.title ?? options.bookId,
     genre: bookJson.genre,
     platform: bookJson.platform,
+    evalProfile: bookJson.evalProfile?.trim() || undefined,
     chapterNumber: target.number,
     chapterTitle: title || target.title,
     sourcePath: target.filePath,
@@ -602,6 +633,7 @@ export function loadInkosArcContext(options: {
     bookId: bookJson.id ?? options.bookId,
     bookTitle: bookJson.title ?? options.bookId,
     genre: bookJson.genre,
+    evalProfile: bookJson.evalProfile?.trim() || undefined,
     fromChapter,
     toChapter: actualToChapter,
     windowChapters,

@@ -161,7 +161,7 @@ function printHelp(): void {
   --v2 <path>          新版章节文件（用于 compare）
   --from <n>           起始章号（用于 book，默认第 1 章）
   --to <n>             结束章号（用于 book，默认最后一章）
-  --profile <id>       题材档位：auto / default / tomato-lishi / tomato-scifi（默认 auto）
+  --profile <id>       题材档位：auto / default / tomato-lishi / tomato-scifi / workplace-survival（默认 auto，优先读 book.json 的 evalProfile）
   --l1-only            仅运行 L1 确定性代码机审（0 Token，秒出结果）
   --provider <name>    裁判通道：agy（默认）或 gemini
   --preset <name>      裁判路由预设：default（单模型）或 cross-family（Claude 评追读/文采 + Gemini 评逻辑/弧光）
@@ -213,7 +213,11 @@ async function cmdChapter(flags: Record<string, string | boolean>): Promise<void
     throw new Error("请提供 --file <path>，或提供 --book <bookId> --chapter <n>");
   }
 
-  const profile = loadRubricProfile(strFlag(flags, "profile"), loaded.meta.genre ?? loaded.meta.bookTitle);
+  const profile = loadRubricProfile(
+    strFlag(flags, "profile"),
+    loaded.meta.genre ?? loaded.meta.bookTitle,
+    loaded.meta.evalProfile,
+  );
   const lexicon = loadNoAiLexicon(strFlag(flags, "lexicon"));
   const fatigueLexicon = loadFatigueLexicon(strFlag(flags, "fatigue-lexicon"));
 
@@ -309,7 +313,11 @@ async function cmdCompare(flags: Record<string, string | boolean>): Promise<void
     throw new Error("请提供 --v1 <path> --v2 <path>，或提供 --book <bookId> --chapter <n> 自动对比最近修订快照与当前稿");
   }
 
-  const profile = loadRubricProfile(strFlag(flags, "profile"), v2.meta.genre ?? v2.meta.bookTitle);
+  const profile = loadRubricProfile(
+    strFlag(flags, "profile"),
+    v2.meta.genre ?? v2.meta.bookTitle,
+    v2.meta.evalProfile,
+  );
   const lexicon = loadNoAiLexicon(strFlag(flags, "lexicon"));
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
@@ -379,6 +387,7 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
   let bookId = "";
   let bookTitle = "";
   let genreHint: string | undefined = strFlag(flags, "genre");
+  let bookEvalProfile: string | undefined;
 
   if (book && inkosDir) {
     const sourceDir = resolveInkosWorkSourceDir(inkosDir, book);
@@ -392,6 +401,7 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
     bookId = chapters[0]!.meta.bookId ?? book;
     bookTitle = chapters[0]!.meta.bookTitle ?? book;
     genreHint = genreHint ?? chapters[0]!.meta.genre;
+    bookEvalProfile = chapters[0]!.meta.evalProfile;
   } else if (dir) {
     const refs = listStandaloneDirectoryChapters(dir).filter((c) => c.number >= fromNum && c.number <= toNum);
     if (refs.length === 0) {
@@ -412,7 +422,7 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
     throw new Error("请提供 --book <bookId> 或 --dir <path>");
   }
 
-  const profile = loadRubricProfile(strFlag(flags, "profile"), genreHint ?? bookTitle);
+  const profile = loadRubricProfile(strFlag(flags, "profile"), genreHint ?? bookTitle, bookEvalProfile);
   const lexicon = loadNoAiLexicon(strFlag(flags, "lexicon"));
   const fatigueLexicon = loadFatigueLexicon(strFlag(flags, "fatigue-lexicon"));
   const noArc = boolFlag(flags, "no-arc");
@@ -506,7 +516,11 @@ async function cmdArc(flags: Record<string, string | boolean>): Promise<void> {
     toChapter,
     window: numFlag(flags, "window") ?? 6,
   });
-  const profile = loadRubricProfile(strFlag(flags, "profile"), tempContext.genre ?? tempContext.bookTitle);
+  const profile = loadRubricProfile(
+    strFlag(flags, "profile"),
+    tempContext.genre ?? tempContext.bookTitle,
+    tempContext.evalProfile,
+  );
   const desiredWindow = numFlag(flags, "window") ?? profile.arcThresholds?.windowChapters ?? 6;
   const context =
     desiredWindow === tempContext.windowChapters.length
@@ -707,10 +721,11 @@ async function cmdModels(flags: Record<string, string | boolean>): Promise<void>
 function cmdProfiles(): void {
   const profiles = listRubricProfiles();
   for (const p of profiles) {
+    const styleTag = p.narrativeStyle ?? "commercial-serial";
     console.log(
-      `${p.id.padEnd(16, " ")} ${p.name} | 权重(追读/逻辑/文采/L1)=${p.weights.retention}/${p.weights.logic}/${p.weights.prose}/${p.weights.craftL1} | 放行线=${p.thresholds.passOverall}`,
+      `${p.id.padEnd(20, " ")} ${p.name} [${styleTag}] | 权重(追读/逻辑/文采/L1)=${p.weights.retention}/${p.weights.logic}/${p.weights.prose}/${p.weights.craftL1} | 放行线=${p.thresholds.passOverall}`,
     );
-    console.log(`                 ${p.description}`);
+    console.log(`                     ${p.description}`);
   }
 }
 

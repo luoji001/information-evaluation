@@ -16,7 +16,17 @@ export function computeRubricFingerprint(
   mode: "full" | "l1-only",
 ): string {
   return createHash("sha256")
-    .update(JSON.stringify({ mode, profileId: profile.id, weights: profile.weights, thresholds: profile.thresholds, lexiconVersion: lexicon.version }))
+    .update(
+      JSON.stringify({
+        mode,
+        profileId: profile.id,
+        narrativeStyle: profile.narrativeStyle ?? "commercial-serial",
+        weights: profile.weights,
+        thresholds: profile.thresholds,
+        lexiconOverrides: profile.lexiconOverrides,
+        lexiconVersion: lexicon.version,
+      }),
+    )
     .digest("hex")
     .slice(0, 16);
 }

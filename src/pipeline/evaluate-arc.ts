@@ -113,8 +113,13 @@ export function buildArcSteeringBrief(options: {
       lines.push(`${i + 1}. ${directives[i]}`);
     }
   } else {
-    lines.push("1. 避免复用近 3 章相同的地点闭环与单一解题打脸分镜，切换新战场或新博弈维度。");
-    lines.push("2. 为对手赋予站得住脚的利益逻辑，避免无动机降智送脸；主角可承受局部真实代价以拉高张力。");
+    const fallback = profile.arcAuditCriteria?.fallbackDirectives ?? [
+      "避免复用近 3 章相同的场景闭环与单一事件模板，切换新切面、新视角或新博弈维度。",
+      "为各方角色赋予站得住脚的利益与处境逻辑，避免脸谱化工具人；让主角面对真实代价或两难选择以拉高张力。",
+    ];
+    for (let i = 0; i < fallback.length; i += 1) {
+      lines.push(`${i + 1}. ${fallback[i]}`);
+    }
   }
 
   let output = lines.join("\n").trim() + "\n";

@@ -9,6 +9,9 @@ export type Severity = z.infer<typeof SeveritySchema>;
 export const ProviderNameSchema = z.enum(["agy", "gemini"]);
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
+export const NarrativeStyleSchema = z.enum(["commercial-serial", "realistic-drama", "literary"]);
+export type NarrativeStyle = z.infer<typeof NarrativeStyleSchema>;
+
 export interface ArcThresholds {
   readonly windowChapters: number;
   readonly motifChapterHitThreshold: number;
@@ -17,10 +20,37 @@ export interface ArcThresholds {
   readonly minFreshnessForPass: number;
 }
 
+export interface RetentionCriteria {
+  readonly readerPersona?: string;
+  readonly payoffLabel?: string;
+  readonly payoffAnchors?: string;
+  readonly cliffhangerAnchors?: string;
+  readonly freshnessExamples?: string;
+  readonly antiPatternNote?: string;
+}
+
+export interface ArcAuditCriteria {
+  readonly structureExamples?: string;
+  readonly keepStrengthExamples?: string;
+  readonly directiveExamples?: string;
+  readonly fallbackDirectives?: readonly string[];
+}
+
+export interface RubricLexiconOverrides {
+  readonly extraDomainKeepWords?: readonly string[];
+  readonly extraForbiddenTerms?: readonly string[];
+  readonly disableDefaultForbiddenTerms?: boolean;
+  readonly extraMotifClusters?: readonly FatigueMotifCluster[];
+  readonly disabledMotifClusterIds?: readonly string[];
+  readonly extraHighTensionSignals?: readonly string[];
+  readonly extraBreathingSignals?: readonly string[];
+}
+
 export interface RubricProfile {
   readonly id: string;
   readonly name: string;
   readonly description: string;
+  readonly narrativeStyle?: NarrativeStyle;
   readonly genreHints: readonly string[];
   readonly weights: {
     readonly retention: number;
@@ -53,6 +83,9 @@ export interface RubricProfile {
   };
   readonly arcThresholds?: ArcThresholds;
   readonly preserveStrengths?: readonly string[];
+  readonly retentionCriteria?: RetentionCriteria;
+  readonly arcAuditCriteria?: ArcAuditCriteria;
+  readonly lexiconOverrides?: RubricLexiconOverrides;
   readonly genreGuidance: string;
 }
 
@@ -91,6 +124,7 @@ export interface ChapterMeta {
   readonly bookTitle?: string;
   readonly genre?: string;
   readonly platform?: string;
+  readonly evalProfile?: string;
   readonly chapterNumber?: number;
   readonly chapterTitle: string;
   readonly sourcePath: string;
@@ -130,6 +164,7 @@ export interface RoleRosterEntry {
   readonly name: string;
   readonly tier: "primary" | "secondary";
   readonly aliases: readonly string[];
+  readonly retired?: boolean;
 }
 
 export interface RoleRoster {
@@ -145,6 +180,7 @@ export interface BookStoryContext {
   readonly pendingHooks?: string;
   readonly structuredHooks?: readonly StructuredHookEntry[];
   readonly bookRules?: string;
+  readonly bookForbiddenTerms?: readonly string[];
   readonly styleGuide?: string;
   readonly roleCards?: string;
   readonly roleRoster?: RoleRoster;

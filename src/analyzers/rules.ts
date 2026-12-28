@@ -33,6 +33,7 @@ export function analyzeRules(
   content: string,
   lexicon: NoAiLexicon,
   extraForbiddenTerms: readonly string[] = [],
+  options?: { readonly disableDefaultForbiddenTerms?: boolean },
 ): { metrics: RulesMetrics; issues: L1Issue[] } {
   const issues: L1Issue[] = [];
   const trimmed = content.trim();
@@ -40,7 +41,8 @@ export function analyzeRules(
   const placeholderHits = Array.from(new Set(trimmed.match(PLACEHOLDER_RE) ?? []));
   const externalLinkHits = Array.from(new Set(trimmed.match(EXTERNAL_LINK_OR_AD_RE) ?? []));
 
-  const terms = Array.from(new Set([...lexicon.defaultForbiddenTerms, ...extraForbiddenTerms]));
+  const baseTerms = options?.disableDefaultForbiddenTerms ? [] : lexicon.defaultForbiddenTerms;
+  const terms = Array.from(new Set([...baseTerms, ...extraForbiddenTerms]));
   const forbiddenHits: string[] = [];
   for (const term of terms) {
     if (!term) continue;
