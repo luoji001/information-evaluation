@@ -13,6 +13,7 @@ import { listStandaloneDirectoryChapters, loadStandaloneFile } from "./adapters/
 import { runBlindCompare } from "./compare/blind-compare.js";
 import {
   REPO_ROOT,
+  type JudgePreset,
   listRubricProfiles,
   loadDotEnvIfExists,
   loadFatigueLexicon,
@@ -21,10 +22,13 @@ import {
   resolveRuntimeLlmConfig,
 } from "./config/loader.js";
 import { createLlmClient } from "./llm/factory.js";
+import { runCalibration } from "./pipeline/calibrate.js";
 import { evaluateArc } from "./pipeline/evaluate-arc.js";
 import { evaluateBook } from "./pipeline/evaluate-book.js";
 import { evaluateChapter } from "./pipeline/evaluate-chapter.js";
 import {
+  resolveInkosEvaluationDir,
+  rollupInkosBookSummaryFromSyncedChapters,
   syncArcEvaluationToInkos,
   syncBookEvaluationToInkos,
   syncChapterEvaluationToInkos,
@@ -118,6 +122,13 @@ function resolveProvider(flags: Record<string, string | boolean>): ProviderName 
   throw new Error(`Unsupported --provider "${raw}". Use "agy" or "gemini".`);
 }
 
+function resolvePreset(flags: Record<string, string | boolean>): JudgePreset | undefined {
+  const raw = strFlag(flags, "preset")?.toLowerCase();
+  if (!raw) return undefined;
+  if (raw === "default" || raw === "cross-family") return raw;
+  throw new Error(`Unsupported --preset "${raw}". Use "default" or "cross-family".`);
+}
+
 function printHelp(): void {
   console.log(`information-evaluation — 中文小说独立评测 Harness (CLI)
 
@@ -128,9 +139,11 @@ function printHelp(): void {
   chapter     单章质量验收（L1确定性机审 + L2四Pass深度裁判：追读/逻辑/文采/总编裁决）
   arc         区间弧光健康体检（跨章套娃/意象冷却/角色与伏笔失衡 + 产出写前纠偏单 arc-steering-latest.md）
   compare     改稿前后正反双序盲评（AB + BA，防越改越平）
-  book        整书/区间批量体检与高频通病汇总（≥3章默认附带一次区间弧光体检）
+  book        整书/区间批量体检与高频通病汇总（支持 --incremental 复用未改章缓存，≥3章默认附带弧光体检）
+  rollup      零 Token 从已同步的 chapters/*.json 重新汇总刷新 book-latest.{json,md}
+  calibrate   使用 Golden 基准样本集校验评测系统的排序区分度与缺陷召回率
   sync        将已落盘的 runs/<runId>/result.json 同步到 InkOS .inkos/evaluations/<bookId>/
-  models      查看当前裁判通道（默认本地 agy CLI）可用模型列表
+  models      查看当前裁判通道（默认本地 agy CLI）可用模型列表与分 Pass 路由
   profiles    查看内置题材 Rubric 档位
   books       列出 InkOS 工作区中可评测的书籍与章数
 
@@ -139,7 +152,9 @@ function printHelp(): void {
   --book <bookId>      InkOS 书籍 ID（如：高墙与蜂群 / 大景第一县令）
   --chapter <n>        章号（整数）
   --window <n>         区间弧光体检窗口章数（用于 arc，默认 6）
+  --incremental        运行 book 时复用正文未变章节的已有评测缓存（0 Token 跳过已评章）
   --no-arc             运行 book 命令时跳过末尾区间弧光体检
+  --manifest <path>    Golden 校准清单路径（用于 calibrate，默认 datasets/golden/manifest.l1.json）
   --file <path>        独立单章 .md/.txt 文件路径（不依赖 InkOS）
   --dir <path>         独立章节目录（用于 book 命令）
   --v1 <path>          旧版章节文件（用于 compare）
@@ -149,7 +164,8 @@ function printHelp(): void {
   --profile <id>       题材档位：auto / default / tomato-lishi / tomato-scifi（默认 auto）
   --l1-only            仅运行 L1 确定性代码机审（0 Token，秒出结果）
   --provider <name>    裁判通道：agy（默认）或 gemini
-  --model <slug>       覆盖默认裁判模型（如 gemini-4-neon-high / gemini-4-neon-medium / gemini-2.5-pro）
+  --preset <name>      裁判路由预设：default（单模型）或 cross-family（Claude 评追读/文采 + Gemini 评逻辑/弧光）
+  --model <slug>       覆盖默认裁判模型（如 gemini-4-neon-high / gemini-4-neon-medium / claude-sonnet-5-5-medium）
   --concurrency <n>    L2 Pass 1-3 并发度（agy 默认 1，gemini 默认 3）
   --out-dir <dir>      自定义报告落盘目录（默认 ./runs）
   --no-save            不落盘 result.json / report.md（同时跳过 InkOS 同步）
@@ -203,6 +219,7 @@ async function cmdChapter(flags: Record<string, string | boolean>): Promise<void
 
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
+    preset: resolvePreset(flags),
     model: strFlag(flags, "model"),
     agyCommand: strFlag(flags, "agy-command"),
     timeoutMs: numFlag(flags, "timeout-ms"),
@@ -296,6 +313,7 @@ async function cmdCompare(flags: Record<string, string | boolean>): Promise<void
   const lexicon = loadNoAiLexicon(strFlag(flags, "lexicon"));
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
+    preset: resolvePreset(flags),
     model: strFlag(flags, "model"),
     agyCommand: strFlag(flags, "agy-command"),
     timeoutMs: numFlag(flags, "timeout-ms"),
@@ -398,6 +416,11 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
   const lexicon = loadNoAiLexicon(strFlag(flags, "lexicon"));
   const fatigueLexicon = loadFatigueLexicon(strFlag(flags, "fatigue-lexicon"));
   const noArc = boolFlag(flags, "no-arc");
+  const incremental = boolFlag(flags, "incremental");
+  const cacheDir =
+    incremental && book && inkosDir
+      ? join(resolveInkosEvaluationDir(inkosDir, book), "chapters")
+      : undefined;
   const windowArg = numFlag(flags, "window") ?? profile.arcThresholds?.windowChapters ?? 6;
   const arcContext =
     !noArc && book && inkosDir && chapters.length >= 3
@@ -411,6 +434,7 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
 
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
+    preset: resolvePreset(flags),
     model: strFlag(flags, "model"),
     agyCommand: strFlag(flags, "agy-command"),
     timeoutMs: numFlag(flags, "timeout-ms"),
@@ -426,6 +450,8 @@ async function cmdBook(flags: Record<string, string | boolean>): Promise<void> {
     fatigueLexicon,
     arcContext,
     includeArcAudit: !noArc && chapters.length >= 3,
+    incremental,
+    cacheDir,
     mode: l1Only ? "l1-only" : "full",
     client,
     llmConfig,
@@ -495,6 +521,7 @@ async function cmdArc(flags: Record<string, string | boolean>): Promise<void> {
   const fatigueLexicon = loadFatigueLexicon(strFlag(flags, "fatigue-lexicon"));
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
+    preset: resolvePreset(flags),
     model: strFlag(flags, "model"),
     agyCommand: strFlag(flags, "agy-command"),
     timeoutMs: numFlag(flags, "timeout-ms"),
@@ -593,14 +620,85 @@ function cmdSync(flags: Record<string, string | boolean>): void {
   throw new Error(`暂不支持同步该类型的 result.json: ${jsonPath}`);
 }
 
+function cmdRollup(flags: Record<string, string | boolean>): void {
+  const book = strFlag(flags, "book");
+  if (!book) {
+    throw new Error("请提供 --book <bookId> 以汇总已同步的章节评测结果");
+  }
+  const inkosDir = resolveDefaultInkosDir(flags);
+  const res = rollupInkosBookSummaryFromSyncedChapters({ inkosDir, bookId: book });
+  if (!res) {
+    throw new Error(`未在 ${resolveInkosEvaluationDir(inkosDir, book)}/chapters 找到已同步的章节 JSON`);
+  }
+  const r = res.result;
+  console.log(
+    `已刷新整书汇总《${r.bookTitle}》（${r.chapterCount} 章，PASS=${r.passCount} REVISE=${r.reviseCount} REJECT=${r.rejectCount}，均分=${r.averages.overall}）`,
+  );
+  console.log(`  - ${res.bookJsonPath}`);
+  console.log(`  - ${res.bookMdPath}`);
+}
+
+async function cmdCalibrate(flags: Record<string, string | boolean>): Promise<void> {
+  const manifestPath = strFlag(flags, "manifest") ?? join(REPO_ROOT, "datasets/golden/manifest.l1.json");
+  const l1Only = boolFlag(flags, "l1-only") || (!flags.model && !flags.preset && manifestPath.endsWith(".l1.json"));
+  const jsonOnly = boolFlag(flags, "json");
+
+  const llmConfig = resolveRuntimeLlmConfig({
+    provider: resolveProvider(flags),
+    preset: resolvePreset(flags),
+    model: strFlag(flags, "model"),
+    agyCommand: strFlag(flags, "agy-command"),
+    timeoutMs: numFlag(flags, "timeout-ms"),
+  });
+  const client = l1Only ? undefined : createLlmClient(llmConfig);
+
+  const report = await runCalibration({
+    manifestPath,
+    mode: l1Only ? "l1-only" : "full",
+    client,
+    llmConfig,
+    concurrency: numFlag(flags, "concurrency"),
+    onProgress: jsonOnly ? undefined : (stage) => console.error(`[calibrate] ${stage}`),
+  });
+
+  if (jsonOnly) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(`\nGolden 校准报告 (${report.mode}) — ${report.passed ? "✅ PASS" : "❌ DRIFT DETECTED"}`);
+    console.log(`样本分差跨度: ${report.scoreSpread} 分 | 清单: ${report.manifestPath}\n`);
+    for (const s of report.sampleChecks) {
+      console.log(
+        `  ${s.passed ? "✓" : "✗"} ${s.id.padEnd(18, " ")} | ${s.status.padEnd(6, " ")} | 总分:${String(s.overallScore).padStart(4, " ")} | L1:${String(s.l1Score).padStart(4, " ")} | AI味:${String(s.noaiScore).padStart(5, " ")} | ${s.label}`,
+      );
+      for (const f of s.failures) {
+        console.log(`      ↳ 失败: ${f}`);
+      }
+    }
+    if (report.orderChecks.length > 0) {
+      console.log("\n相对排序断言:");
+      for (const o of report.orderChecks) {
+        console.log(
+          `  ${o.passed ? "✓" : "✗"} ${o.higherId} (${o.higherScore}) > ${o.lowerId} (${o.lowerScore}) | 实际分差=${o.actualGap} (要求 ≥ ${o.minGap})`,
+        );
+      }
+    }
+  }
+
+  if (!report.passed) process.exitCode = 2;
+}
+
 async function cmdModels(flags: Record<string, string | boolean>): Promise<void> {
   const llmConfig = resolveRuntimeLlmConfig({
     provider: resolveProvider(flags),
+    preset: resolvePreset(flags),
     agyCommand: strFlag(flags, "agy-command"),
   });
   const client = createLlmClient(llmConfig);
   const models = await client.listModels();
-  console.log(`Provider: ${llmConfig.provider} (默认模型: ${llmConfig.model})\n`);
+  console.log(`Provider: ${llmConfig.provider} | Preset: ${llmConfig.preset} | 默认模型: ${llmConfig.model}`);
+  console.log(
+    `分 Pass 路由: 追读=${llmConfig.passModels.retention} | 逻辑=${llmConfig.passModels.logic} | 文采=${llmConfig.passModels.prose} | 总编=${llmConfig.passModels.verdict} | 弧光=${llmConfig.passModels.arc}\n`,
+  );
   for (const m of models) {
     console.log(`  ${m.id.padEnd(32, " ")} ${m.name}`);
   }
@@ -645,6 +743,8 @@ async function main(): Promise<void> {
   else if (cmd === "arc") await cmdArc(flags);
   else if (cmd === "compare") await cmdCompare(flags);
   else if (cmd === "book") await cmdBook(flags);
+  else if (cmd === "rollup") cmdRollup(flags);
+  else if (cmd === "calibrate") await cmdCalibrate(flags);
   else if (cmd === "sync") cmdSync(flags);
   else if (cmd === "models") await cmdModels(flags);
   else if (cmd === "profiles") cmdProfiles();

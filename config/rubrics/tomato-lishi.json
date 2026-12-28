@@ -15,6 +15,8 @@
     "minDimensionForPass": 6.0,
     "minDimensionForRevise": 4.2,
     "maxSevereIssuesForPass": 0,
+    "maxMediumIssuesForPass": 4,
+    "blockSevereWordOverrun": true,
     "maxNoAiScoreForPass": 42,
     "maxNoAiScoreForRevise": 65,
     "maxCrossRepeatRatio": 0.07

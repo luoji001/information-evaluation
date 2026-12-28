@@ -1,0 +1,33 @@
+{
+  "version": "1.0.0",
+  "description": "离线 L1 基准校准清单：验证清爽好章与重度 AI 播报/违禁词坏章之间的分差拉开与必检规则召回。",
+  "samples": [
+    {
+      "id": "good-scifi-sample",
+      "label": "清爽硬核科幻样章（无AI套话、强画面、口语自然）",
+      "file": "fixtures/good-scifi.md",
+      "profile": "tomato-scifi",
+      "genre": "近未来硬核科幻",
+      "allowedStatuses": ["PASS", "REVISE"],
+      "minScore": 7.0,
+      "mustNotDetectCodes": ["noai_severe", "modern_broadcast_slop", "forbidden_term_leak", "placeholder_leak", "ending_preach"]
+    },
+    {
+      "id": "bad-slop-sample",
+      "label": "重度 AI 套话 + 新式清单/明喻/报时/禁词/占位符反面样章",
+      "file": "fixtures/bad-slop.md",
+      "profile": "tomato-scifi",
+      "genre": "近未来硬核科幻",
+      "allowedStatuses": ["REJECT"],
+      "maxScore": 4.5,
+      "mustDetectCodes": ["modern_broadcast_slop", "forbidden_term_leak", "placeholder_leak", "ending_preach"]
+    }
+  ],
+  "orderAssertions": [
+    {
+      "higherId": "good-scifi-sample",
+      "lowerId": "bad-slop-sample",
+      "minGap": 3.5
+    }
+  ]
+}

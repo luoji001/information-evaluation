@@ -120,6 +120,10 @@ export function computeFinalVerdict(options: {
   // Check REVISE conditions if not already REJECT
   const minFreshness = resolveArcThresholds(profile).minFreshnessForPass;
   const freshnessScore = l2.retention.scores.freshnessAndVariation;
+  const maxMediumForPass = profile.thresholds.maxMediumIssuesForPass ?? 5;
+  const blockSevereWordOverrun = profile.thresholds.blockSevereWordOverrun ?? true;
+  const hasSevereWordOverrun = l1.issues.some((i) => i.code === "word_count_severely_over");
+
   if (status !== "REJECT") {
     if (overallScore < profile.thresholds.passOverall) {
       status = "REVISE";
@@ -136,6 +140,18 @@ export function computeFinalVerdict(options: {
     if (severeIssueCount > profile.thresholds.maxSevereIssuesForPass) {
       status = "REVISE";
       reasons.push(`存在 ${severeIssueCount} 项严重问题需修复后放行`);
+    }
+    if (mediumIssueCount > maxMediumForPass) {
+      status = "REVISE";
+      reasons.push(`累计已核实中度问题过多（${mediumIssueCount} 项 > 上限 ${maxMediumForPass} 项），需定向精修后放行`);
+    }
+    if (l1Medium >= 2) {
+      status = "REVISE";
+      reasons.push(`L1 确定性机审检出 ${l1Medium} 项中度问题（防止与 L1-only 门禁倒挂）`);
+    }
+    if (blockSevereWordOverrun && hasSevereWordOverrun) {
+      status = "REVISE";
+      reasons.push(`单章字数严重超出上限（${l1.readability.zhCharCount} 字），需瘦身后放行`);
     }
     if (l1.noai.totalScore > profile.thresholds.maxNoAiScoreForPass) {
       status = "REVISE";

@@ -34,6 +34,8 @@ export interface RubricProfile {
     readonly minDimensionForPass: number;
     readonly minDimensionForRevise: number;
     readonly maxSevereIssuesForPass: number;
+    readonly maxMediumIssuesForPass?: number;
+    readonly blockSevereWordOverrun?: boolean;
     readonly maxNoAiScoreForPass: number;
     readonly maxNoAiScoreForRevise: number;
     readonly maxCrossRepeatRatio: number;
@@ -203,6 +205,7 @@ export interface NoAiMetrics {
     readonly formula: NoAiDimensionScore;
     readonly defaultword: NoAiDimensionScore;
     readonly dialogueMechanical: NoAiDimensionScore;
+    readonly modernBroadcast?: NoAiDimensionScore;
   };
 }
 
@@ -271,6 +274,8 @@ export interface EvidenceIssue {
   readonly title: string;
   readonly quote: string;
   readonly quoteVerified?: boolean;
+  readonly contextQuote?: string;
+  readonly contextQuoteVerified?: boolean;
   readonly explanation: string;
   readonly fixSuggestion: string;
 }
@@ -386,6 +391,9 @@ export interface ChapterEvaluationResult {
   readonly mode: "full" | "l1-only";
   readonly profileId: string;
   readonly profileName: string;
+  readonly contentSha256?: string;
+  readonly rubricFingerprint?: string;
+  readonly fromCache?: boolean;
   readonly chapter: ChapterMeta;
   readonly l1: L1Report;
   readonly l2?: L2Report;

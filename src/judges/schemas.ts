@@ -7,6 +7,7 @@ export const EvidenceIssueSchema = z.object({
   severity: SeveritySchema,
   title: z.string().min(1),
   quote: z.string().min(1),
+  contextQuote: z.string().optional(),
   explanation: z.string().min(1),
   fixSuggestion: z.string().min(1),
 });
@@ -128,6 +129,22 @@ const EVIDENCE_ISSUE_JSON_SCHEMA = {
   required: ["severity", "title", "quote", "explanation", "fixSuggestion"],
 };
 
+const LOGIC_ISSUE_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    severity: { type: "string", enum: ["severe", "medium", "mild"] },
+    title: { type: "string", description: "简短问题标题（15字以内）" },
+    quote: { type: "string", description: "必须从【本章正文】逐字复制的连续短句（8-60字），严禁改写或编造" },
+    contextQuote: {
+      type: "string",
+      description: "若指控跨章吃书/违背前情或书规，必须从【跨章真值上下文】逐字复制对照短句（8-60字）；纯章内逻辑问题填空字符串",
+    },
+    explanation: { type: "string", description: "为什么构成逻辑漏洞、吃书或降智" },
+    fixSuggestion: { type: "string", description: "具体、最小成本的改稿方案" },
+  },
+  required: ["severity", "title", "quote", "contextQuote", "explanation", "fixSuggestion"],
+};
+
 export const RETENTION_JSON_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
@@ -183,7 +200,7 @@ export const LOGIC_JSON_SCHEMA: Record<string, unknown> = {
     },
     issues: {
       type: "array",
-      items: EVIDENCE_ISSUE_JSON_SCHEMA,
+      items: LOGIC_ISSUE_JSON_SCHEMA,
       description: "最多列出4条确凿的逻辑漏洞、吃书矛盾或人物降智问题；没有则为空数组",
     },
   },

@@ -44,10 +44,19 @@ export function buildArcSteeringBrief(options: {
     ...(audit?.mustKeepStrengths?.length ? [] : (profile.preserveStrengths ?? [])),
   ]).slice(0, 4);
 
-  const cooldowns = dedupeStrings([
-    ...(audit?.cooldownMotifs ?? []),
-    ...fatigue.cooldownMotifs,
-  ]).slice(0, 8);
+  const clusterCooldowns =
+    fatigue.overusedMotifs.length > 0
+      ? fatigue.overusedMotifs
+          .filter((m) => m.source === "cluster")
+          .map((m) => `${m.label}（${m.matchedSamples.slice(0, 3).join("/")}）`)
+      : [...fatigue.cooldownMotifs];
+  // When LLM arc audit produced curated cooldown motifs, combine only with deterministic cluster motifs
+  // so unvetted dynamic raw n-grams never pollute the writer's ban list.
+  const cooldowns = dedupeStrings(
+    audit?.cooldownMotifs?.length
+      ? [...audit.cooldownMotifs, ...clusterCooldowns]
+      : [...fatigue.cooldownMotifs],
+  ).slice(0, 8);
 
   const lines: string[] = [
     `# 写前弧光纠偏单 — 《${bookTitle}》（基于第 ${fromChapter}–${toChapter} 章体检，适用于第 ${toChapter + 1}–${toChapter + 3} 章规划）`,
@@ -142,6 +151,7 @@ export async function evaluateArc(options: {
     profile,
     fatigueLexicon,
     includeCurrentInIssues: false,
+    respectFullWindow: true,
   });
 
   // Build window summaries; synthesize minimal fallback from chapter titles if summaries missing
@@ -173,6 +183,7 @@ export async function evaluateArc(options: {
       fromChapter: context.fromChapter,
       toChapter: context.toChapter,
       windowSummaries,
+      windowChapters: context.windowChapters,
       fatigue,
       structuredHooks: context.structuredHooks,
       outlineDigest: context.outlineDigest,

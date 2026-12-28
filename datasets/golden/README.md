@@ -1,18 +1,15 @@
 # Golden 校准样本集
 
-这里用于存放你人工标定过的“标杆好章”和“典型差章”（如追读感极强 / 明显水文 / 逻辑穿帮 / AI 味过重），以便在调整 `config/rubrics/*.json` 权重或 `config/lexicons/zh-noai.json` 词库后回归验证，确保 Harness 的打分与你的真实阅读手感保持一致。
+这里用于存放标杆好章与反面坏章，通过 `pnpm eval calibrate` 对评测系统自身做回归校验，确保：
+1. 好稿与差稿之间稳定拉开显著分差且相对排序正确；
+2. 已知硬伤（新式播报腔、AI 套话、禁词泄漏、占位符等）零漏检，同时清爽样章零误报。
 
-## 推荐存放结构
-
-```text
-datasets/golden/
-├── manifest.json          # 样本列表、人工预期结论（PASS/REVISE/REJECT）与备注
-├── good-scifi-01.md
-└── bad-slop-01.md
-```
-
-示例回归用法：
+## 使用方法
 
 ```bash
-pnpm eval chapter --file datasets/golden/good-scifi-01.md --profile tomato-scifi
+# 运行内置 0-Token 离线 L1 校准集（CI / 调优后秒跑回归）
+pnpm eval calibrate --l1-only
+
+# 运行自定义全量 L1+L2 校准清单（可配合跨家族裁判预设）
+pnpm eval calibrate --manifest ./datasets/golden/my-book-manifest.json --preset cross-family
 ```

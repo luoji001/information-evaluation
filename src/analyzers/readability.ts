@@ -2,7 +2,7 @@ import type { ChapterMeta, L1Issue, ReadabilityMetrics, RubricProfile } from "..
 import { countZhChars, extractDialogues, mean, round2, splitParagraphs, splitSentences, stdDev } from "./text-utils.js";
 
 const OPENING_CONFLICT_OR_HOOK_RE =
-  /杀|死|血|炸|冲|逃|追|断|封|砸|响|警报|电话|门被|不对|异常|秘密|真相|怎么可能|难道|谁|停|滚|别动|账本|红线|发难|刺|审|拍案|[？！?!“「]/;
+  /杀|死|血|炸|冲|逃|追|断|封|砸|响|警报|电话|门被|不对|异常|秘密|真相|怎么可能|难道|谁|停|滚|别动|账本|账单|电表|红线|红字|发难|刺|审|拍案|拍在|推开|递过|攥着|亮起|熄灭|烧废|样片|万|千|块|元|[0-9０-９]|[？！?!“「]/;
 
 const CLOSED_ENDING_RE =
   /(一切终于结束了|一夜无话|相视一笑|各自散去|沉沉睡去|天色渐晚，众人散去|未来还很长|这或许就是.*吧)[。.]?$/;
@@ -112,12 +112,12 @@ export function analyzeReadability(
     });
   }
 
-  if (!openingHasSignal && paragraphs.length >= 2) {
+  if (!openingHasSignal && paragraphs.length >= 2 && countZhChars(firstTwo) >= 180) {
     issues.push({
       code: "weak_opening_signal",
       category: "readability",
       severity: "mild",
-      message: "前两段未检测到明显冲突、动作、对话或悬念信号，开篇可能偏慢热",
+      message: "前两段较长且未检测到明显冲突、动作、对话或具体筹码信号，开篇可能偏慢热",
       quote: firstTwo.slice(0, 80),
       suggestion: "将具体异常、利益博弈或强情绪动作前置到前 200 字。",
     });

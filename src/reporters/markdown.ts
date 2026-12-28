@@ -29,6 +29,9 @@ function renderEvidenceIssues(issues: readonly EvidenceIssue[]): string[] {
   for (const item of issues) {
     lines.push(`- **${severityBadge(item.severity)} · ${item.title}**${verifiedTag(item.quoteVerified)}`);
     lines.push(`  - 原文引用：「${item.quote}」`);
+    if (item.contextQuote) {
+      lines.push(`  - 前情/设定对照：「${item.contextQuote}」${verifiedTag(item.contextQuoteVerified)}`);
+    }
     lines.push(`  - 问题分析：${item.explanation}`);
     lines.push(`  - 修改建议：${item.fixSuggestion}`);
   }

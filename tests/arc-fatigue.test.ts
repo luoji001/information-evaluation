@@ -179,4 +179,50 @@ describe("L1 cross-chapter arc fatigue analyzer", () => {
     expect(brief).toContain("下 1–3 章强制变奏与规划指令");
     expect(brief.length).toBeLessThanOrEqual(2620);
   });
+
+  it("never flags summary character names, geographic names, or digit-glued fragments as dynamic cooldown motifs", () => {
+    const repeatedChapters: PreviousChapterSnippet[] = [11, 12, 13, 14, 15, 16].map((num) => ({
+      chapterNumber: num,
+      title: `第${num}章`,
+      content:
+        "周明远和许嘉宁连夜盯着27家欧美付费客户的独立机房，发往旧金山的加密邮件不断弹出，桌上反复摆着银色铅封金属箱。",
+    }));
+
+    const { metrics } = analyzeArcFatigueForChapter({
+      chapter: {
+        adapter: "inkos",
+        meta: {
+          bookId: "高墙与蜂群",
+          bookTitle: "算力破壁",
+          genre: "近未来硬核科幻",
+          chapterNumber: 17,
+          chapterTitle: "第17章",
+          sourcePath: "/tmp/0017.md",
+        },
+        content:
+          "周明远和许嘉宁又连夜核对27家欧美付费客户的独立机房，旧金山加密邮件响个不停，桌角依然放着银色铅封金属箱。",
+        storyContext: {
+          previousSummaries: [],
+          allChapterSummaries: [
+            { chapter: 11, title: "十一", characters: "陈屿、周明远、许嘉宁（出场）" },
+            { chapter: 12, title: "十二", characters: "陈屿、周明远、许嘉宁" },
+          ],
+          previousChapters: repeatedChapters,
+        },
+      },
+      profile,
+      fatigueLexicon,
+    });
+
+    const dynamicTerms = metrics.overusedMotifs
+      .filter((m) => m.source === "dynamic")
+      .flatMap((m) => m.matchedSamples);
+    expect(dynamicTerms).not.toContain("周明远");
+    expect(dynamicTerms).not.toContain("许嘉宁");
+    expect(dynamicTerms).not.toContain("家欧美");
+    expect(dynamicTerms).not.toContain("旧金山");
+    expect(dynamicTerms).not.toContain("付费客户");
+    expect(dynamicTerms).not.toContain("独立机房");
+    expect(dynamicTerms.some((t) => t.includes("金属箱") || t.includes("铅封"))).toBe(true);
+  });
 });

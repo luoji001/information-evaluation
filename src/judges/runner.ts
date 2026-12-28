@@ -111,8 +111,23 @@ export async function runL2Judges(options: RunL2Options): Promise<L2Report> {
     signal,
   });
 
+  const ctx = chapter.storyContext;
+  const priorContextText = ctx
+    ? [
+        ctx.bookRules,
+        ctx.currentState,
+        ctx.pendingHooks,
+        ctx.roleCards,
+        ...ctx.previousSummaries,
+        ...(ctx.previousChapters?.map((p) => p.content) ?? []),
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    : undefined;
+
   const verified = verifyL2Evidence({
     chapterText: chapter.content,
+    priorContextText,
     retention: retentionOut.data,
     logic: logicOut.data,
     prose: proseOut.data,

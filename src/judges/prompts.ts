@@ -3,6 +3,7 @@ import type {
   L1Report,
   LoadedChapter,
   LogicPassResult,
+  PreviousChapterSnippet,
   ProsePassResult,
   RetentionPassResult,
   RubricProfile,
@@ -12,7 +13,13 @@ import type {
 
 const COMMON_EVIDENCE_RULES = `
 严格纪律：
-1. 你是独立第三方严格验收裁判，绝不敷衍给高分。中文网文“合格可发”约 7.0–7.8，“明显有惊喜/追更停不下来”才给 8.5+，“名场面级”才给 9.3+；有明显劝退点、逻辑硬穿帮或连续套娃必须在 6.5 以下。
+1. 你是独立第三方严格验收裁判，绝不敷衍给高分，严禁分数通胀扎堆（禁止把好章差章统统打在 7.8–8.2 之间！）：
+   - 6.0–6.7：勉强能读，但存在明显拖沓、套娃或硬伤，必须返修；
+   - 6.8–7.4：普通合格连载水准，能顺畅读完但缺乏记忆点，或带 2–3 处中度瑕疵；
+   - 7.5–8.2：扎实亮眼的高留存章，节奏/逻辑/转译有明显抓手且硬伤极少；
+   - 8.3–9.0：极少见的王炸精品章，读完让人迫不及待点下一章并想发段评；
+   - 9.1+：全书名场面级，极其克制使用。
+   若本章存在 ≥2 处确凿中度问题，该维综合分原则上不得超过 7.5；存在严重硬伤或明显套娃不得超过 6.5。
 2. **无原文引用不算问题**：每条问题/亮点的 quote 字段，必须是从【本章正文】里**逐字原样复制**的连续片段（8–60 字），不得改写、不得加省略号拼接、不得编造！
 3. 严禁虚构不存在的剧情；如果不确定是不是缺陷，宁可不报或降为 mild，不制造假阳性。
 4. 全部使用简体中文输出 JSON。
@@ -150,6 +157,7 @@ export function buildLogicPrompt(chapter: LoadedChapter, profile: RubricProfile)
   1. **硬物理/工程/时空事实穿帮**：直接违背本章或前文已明确建立的硬约束（例如：明确写明物理断网/信号归零的电磁屏蔽室内，却未出屏蔽室直接插网银 U 盾完成实时银行划款；或时间/时长账目出现数小时无法自圆其说的硬矛盾；或涉密物理隔离间随手把涉密加密硬盘揣兜带走却无安检说明等硬穿帮）。
   2. **对手/反派明显降智自爆送脸**：在明知全程留痕/有硬约束/有高层在场的条件下，毫无合理利益动机地强行下达必炸/违法/自毁式蠢命令，只为让主角当众打脸。
 - 局部细节瑕疵、轻微节奏压缩、次要配角铺垫偏薄，按正常标准定为 \`medium\` 或 \`mild\`，切勿滥标 \`severe\`。
+- **跨章吃书双边举证**：若指控本章与前文摘要、状态、角色设定或书规矛盾，必须在 \`contextQuote\` 字段逐字复制【跨章真值上下文】中对应的原始短句（8–60 字）；纯章内逻辑漏洞则把 \`contextQuote\` 留空字符串 \`""\`。
 
 锚点参考：
 - 0–3：存在明显逻辑硬伤、物理穿帮、吃书矛盾或严重降智，令读者立刻出戏
@@ -226,6 +234,9 @@ ${COMMON_EVIDENCE_RULES}
     l1.noai.dimensions.cliche.hits.length ? `命中套话：${l1.noai.dimensions.cliche.hits.join("、")}` : "",
     l1.noai.dimensions.template.hits.length ? `命中套式/升华：${l1.noai.dimensions.template.hits.join("、")}` : "",
     l1.noai.dimensions.dialogueMechanical.score >= 45 ? `对白机械提示：${l1.noai.dimensions.dialogueMechanical.detail}` : "",
+    (l1.noai.dimensions.modernBroadcast?.score ?? 0) >= 30
+      ? `新式播报/清单/明喻提示：${l1.noai.dimensions.modernBroadcast!.detail}${l1.noai.dimensions.modernBroadcast!.hits.length ? `（样本：${l1.noai.dimensions.modernBroadcast!.hits.slice(0, 3).join(" / ")}）` : ""}`
+      : "",
     l1.arcFatigue?.cooldownMotifs.length
       ? `跨章意象冷却清单（近 ${l1.arcFatigue.windowSize} 章已高频透支，建议核查本章是否仍在复读）：${l1.arcFatigue.cooldownMotifs.join("；")}`
       : "",
@@ -336,6 +347,7 @@ export function buildArcAuditPrompt(options: {
   readonly fromChapter: number;
   readonly toChapter: number;
   readonly windowSummaries: readonly StructuredChapterSummary[];
+  readonly windowChapters?: readonly PreviousChapterSnippet[];
   readonly fatigue: ArcFatigueMetrics;
   readonly structuredHooks: readonly StructuredHookEntry[];
   readonly outlineDigest?: string;
@@ -343,8 +355,18 @@ export function buildArcAuditPrompt(options: {
   systemPrompt: string;
   userPrompt: string;
 } {
-  const { bookTitle, genre, profile, fromChapter, toChapter, windowSummaries, fatigue, structuredHooks, outlineDigest } =
-    options;
+  const {
+    bookTitle,
+    genre,
+    profile,
+    fromChapter,
+    toChapter,
+    windowSummaries,
+    windowChapters,
+    fatigue,
+    structuredHooks,
+    outlineDigest,
+  } = options;
 
   const systemPrompt = `
 你是一位统筹百万字畅销连载长篇的**首席主编（宏观弧光与节奏架构师）**。
@@ -397,6 +419,19 @@ export function buildArcAuditPrompt(options: {
     )
     .join("\n");
 
+  const openCloseSamples =
+    windowChapters && windowChapters.length > 0
+      ? windowChapters
+          .slice(-8)
+          .map((ch) => {
+            const clean = ch.content.replace(/\s+/g, " ").trim();
+            const head = clean.slice(0, 180);
+            const tail = clean.length > 220 ? clean.slice(-180) : "";
+            return `- 第${ch.chapterNumber}章《${ch.title}》\n  开头：${head}\n${tail ? `  结尾：${tail}` : ""}`;
+          })
+          .join("\n")
+      : "";
+
   const userPrompt = [
     `书名：《${bookTitle}》 | 题材：${genre ?? profile.name} | 体检区间：第 ${fromChapter}–${toChapter} 章`,
     profile.preserveStrengths?.length
@@ -404,6 +439,9 @@ export function buildArcAuditPrompt(options: {
       : "",
     `【L1 跨章疲劳与失衡客观仪表盘（0-Token 统计）】\n${JSON.stringify(fatigueDigest, null, 2)}`,
     `【区间各章详细摘要】\n${summaryBlock}`,
+    openCloseSamples
+      ? `【近阶段各章首尾原文采样（专用于核查开篇起手式与章末断章方式是否雷同套娃）】\n${openCloseSamples}`
+      : "",
     activeHooksBlock ? `【全书当前未收束伏笔池】\n${activeHooksBlock}` : "",
     outlineDigest ? `【作品框架与未来大纲预告（用于前置铺垫核查）】\n${outlineDigest}` : "",
   ]

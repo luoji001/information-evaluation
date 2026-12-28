@@ -23,12 +23,32 @@ const DEFAULT_ARC_THRESHOLDS: ArcThresholds = {
 };
 
 const EDGE_FUNCTION_CHARS = new Set(
-  "的了着在是和与被把给对向从到让用拿没不都就也还又再很最更才刚正只将会能想说道问看听走来去上下里外中后前这那他她它我你谁哪儿们个些种件条张把句块份只次轮场回一二三四五六七八九十百千万亿两半每各所有半点".split(
+  "的了着在是和与被把给对向从到让用拿没不都就也还又再很最更才刚正只将会能想说道问看听走来去上下里外中后前这那他她它我你谁哪儿们个些种件条张把句块份只次轮场回家名位批座台套组封页行秒分时天周月年元度岁一二三四五六七八九十百千万亿两半每各所有半点".split(
     "",
   ),
 );
 
-const TITLE_SUFFIXES = ["副总", "老总", "总工", "总监", "顾问", "先生", "博士", "主任", "大人", "老爷", "少爷", "姑娘", "小姐", "哥", "姐"];
+const TITLE_SUFFIXES = [
+  "副总",
+  "老总",
+  "总工",
+  "总监",
+  "顾问",
+  "先生",
+  "博士",
+  "主任",
+  "院长",
+  "教授",
+  "厂长",
+  "工",
+  "大人",
+  "老爷",
+  "少爷",
+  "姑娘",
+  "小姐",
+  "哥",
+  "姐",
+];
 
 export function resolveArcThresholds(profile: RubricProfile): ArcThresholds {
   return profile.arcThresholds ?? DEFAULT_ARC_THRESHOLDS;
@@ -63,16 +83,50 @@ function extractBracketedProperNouns(sources: readonly (string | undefined)[]): 
   return nouns;
 }
 
+function extractSummaryCharacterTokens(allSummaries: readonly StructuredChapterSummary[]): Set<string> {
+  const names = new Set<string>();
+  for (const s of allSummaries) {
+    if (!s.characters) continue;
+    // Split on punctuation, parens, and labels like "出场："/"提及："
+    const cleaned = s.characters
+      .replace(/（[^）]*）/g, "、")
+      .replace(/\([^)]*\)/g, "、")
+      .replace(/(?:主要|次要|出场|登场|明确提及|提及|核心|配角)[:：]/g, "、");
+    for (const rawPart of cleaned.split(/[、，,;；/\s]+/)) {
+      const token = rawPart.trim();
+      if (!token) continue;
+      // Extract 2-4 char Chinese person names or transliterated names with middle dot
+      if (/^[\u4e00-\u9fff·•]{2,10}$/.test(token)) {
+        names.add(token);
+        if (/[·•]/.test(token)) {
+          for (const sub of token.split(/[·•]+/)) {
+            if (sub.length >= 2) names.add(sub);
+          }
+        }
+      }
+    }
+  }
+  return names;
+}
+
 function extractDynamicConcreteMotifs(options: {
   readonly windowChapters: readonly PreviousChapterSnippet[];
   readonly currentChapterText?: string;
   readonly fatigueLexicon: FatigueLexicon;
   readonly roleRoster?: RoleRoster;
+  readonly allSummaries?: readonly StructuredChapterSummary[];
   readonly properNounSources: readonly (string | undefined)[];
   readonly coveredClusterPatterns: readonly string[];
 }): MotifFatigueEntry[] {
-  const { windowChapters, currentChapterText, fatigueLexicon, roleRoster, properNounSources, coveredClusterPatterns } =
-    options;
+  const {
+    windowChapters,
+    currentChapterText,
+    fatigueLexicon,
+    roleRoster,
+    allSummaries,
+    properNounSources,
+    coveredClusterPatterns,
+  } = options;
   const totalChapters = windowChapters.length;
   if (totalChapters < 4) return [];
 
@@ -88,27 +142,37 @@ function extractDynamicConcreteMotifs(options: {
       for (const a of r.aliases) roleTokens.add(a);
     }
   }
+  if (allSummaries && allSummaries.length > 0) {
+    for (const name of extractSummaryCharacterTokens(allSummaries)) {
+      roleTokens.add(name);
+    }
+  }
 
   const properNouns = extractBracketedProperNouns(properNounSources);
 
-  // Per-chapter candidate counts (2..4 char concrete Chinese phrases)
+  // Per-chapter candidate counts (2..5 char concrete Chinese phrases)
   const docFreq = new Map<string, number>();
   const totalFreq = new Map<string, number>();
   const currentFreq = new Map<string, number>();
+  const digitPrefixFreq = new Map<string, number>();
 
   for (let chIdx = 0; chIdx < windowChapters.length; chIdx += 1) {
     const text = windowChapters[chIdx]!.content;
     const isCurrent = currentChapterText !== undefined && chIdx === windowChapters.length - 1;
     const seenInDoc = new Set<string>();
-    const runs = text.match(/[\u4e00-\u9fff]{2,}/g) ?? [];
-    for (const run of runs) {
-      const maxLen = Math.min(6, run.length);
+    const runRe = /[\u4e00-\u9fff]{2,}/g;
+    let runMatch: RegExpExecArray | null;
+    while ((runMatch = runRe.exec(text)) !== null) {
+      const run = runMatch[0]!;
+      const runStart = runMatch.index;
+      const precededByDigit = runStart > 0 && /[0-9０-９]/.test(text[runStart - 1]!);
+      const maxLen = Math.min(5, run.length);
       for (let len = 2; len <= maxLen; len += 1) {
         for (let i = 0; i <= run.length - len; i += 1) {
           const gram = run.slice(i, i + len);
           if (EDGE_FUNCTION_CHARS.has(gram[0]!) || EDGE_FUNCTION_CHARS.has(gram[gram.length - 1]!)) continue;
           if (stopwords.has(gram)) continue;
-          if (TITLE_SUFFIXES.some((suf) => gram.endsWith(suf))) continue;
+          if (TITLE_SUFFIXES.some((suf) => gram.endsWith(suf) && gram.length <= suf.length + 2)) continue;
 
           // Exclude role names and proper nouns
           let skip = false;
@@ -126,10 +190,21 @@ function extractDynamicConcreteMotifs(options: {
             }
           }
           if (skip) continue;
+          // Exclude compound phrases composed around domain keep words or geographic stopwords
+          for (const dw of fatigueLexicon.domainKeepWords ?? []) {
+            if (dw.length >= 2 && gram.includes(dw)) {
+              skip = true;
+              break;
+            }
+          }
+          if (skip) continue;
           // Exclude terms already tracked by fixed motif clusters
           if (coveredClusterPatterns.some((pat) => pat.includes(gram) || gram.includes(pat))) continue;
 
           totalFreq.set(gram, (totalFreq.get(gram) ?? 0) + 1);
+          if (i === 0 && precededByDigit) {
+            digitPrefixFreq.set(gram, (digitPrefixFreq.get(gram) ?? 0) + 1);
+          }
           if (isCurrent) {
             currentFreq.set(gram, (currentFreq.get(gram) ?? 0) + 1);
           }
@@ -147,7 +222,10 @@ function extractDynamicConcreteMotifs(options: {
   for (const [term, df] of docFreq.entries()) {
     const tf = totalFreq.get(term) ?? 0;
     if (df < minDocFreq || tf < 6) continue;
-    // Require concrete density (either 3-4 chars repeating across >=60% chapters, or 2 chars with high count)
+    // Reject broken classifier/unit fragments glued right after digits (e.g. "27家欧美" -> "家欧美")
+    const digitHits = digitPrefixFreq.get(term) ?? 0;
+    if (digitHits > 0 && digitHits >= tf * 0.45) continue;
+    // Require concrete density (either 3-5 chars repeating across >=60% chapters, or 2 chars with high count)
     if (term.length === 2 && tf < Math.max(8, totalChapters * 1.5)) continue;
     rawCandidates.push({
       term,
@@ -328,6 +406,7 @@ export function analyzeArcFatigueForWindow(options: {
   readonly profile: RubricProfile;
   readonly fatigueLexicon: FatigueLexicon;
   readonly includeCurrentInIssues?: boolean;
+  readonly respectFullWindow?: boolean;
 }): { metrics: ArcFatigueMetrics; issues: L1Issue[] } {
   const {
     windowChapters,
@@ -339,15 +418,22 @@ export function analyzeArcFatigueForWindow(options: {
     profile,
     fatigueLexicon,
     includeCurrentInIssues,
+    respectFullWindow,
   } = options;
 
   const thresholds = resolveArcThresholds(profile);
-  const effectiveWindow = windowChapters.slice(-thresholds.windowChapters);
+  const effectiveWindow = respectFullWindow
+    ? [...windowChapters]
+    : windowChapters.slice(-thresholds.windowChapters);
   const windowSize = effectiveWindow.length;
   const issues: L1Issue[] = [];
   const overusedMotifs: MotifFatigueEntry[] = [];
 
   if (windowSize >= 3) {
+    const scaledHitThreshold = respectFullWindow
+      ? Math.max(thresholds.motifChapterHitThreshold, Math.ceil(windowSize * 0.55))
+      : thresholds.motifChapterHitThreshold;
+
     for (const cluster of fatigueLexicon.motifClusters) {
       let chaptersHit = 0;
       let priorChaptersHit = 0;
@@ -376,10 +462,13 @@ export function analyzeArcFatigueForWindow(options: {
         }
       }
 
-      const chapterLimit = Math.min(cluster.maxChaptersInWindow, thresholds.motifChapterHitThreshold);
+      const scaledClusterCap = respectFullWindow
+        ? Math.max(cluster.maxChaptersInWindow, Math.ceil((cluster.maxChaptersInWindow / thresholds.windowChapters) * windowSize))
+        : cluster.maxChaptersInWindow;
+      const chapterLimit = Math.min(scaledClusterCap, scaledHitThreshold);
       const isOverused =
         chaptersHit >= Math.max(3, chapterLimit + 1) ||
-        (chaptersHit >= thresholds.motifChapterHitThreshold && totalHits >= chaptersHit + 2);
+        (chaptersHit >= scaledHitThreshold && totalHits >= chaptersHit + 2);
 
       if (isOverused) {
         overusedMotifs.push({
@@ -409,13 +498,14 @@ export function analyzeArcFatigueForWindow(options: {
       }
     }
 
-    // Track B: book-adaptive dynamic concrete motif extraction
+    // Track B: book-adaptive dynamic concrete motif extraction (advisory for L2 / filtered against characters & places)
     const coveredPatterns = fatigueLexicon.motifClusters.flatMap((c) => c.patterns);
     const dynamicMotifs = extractDynamicConcreteMotifs({
       windowChapters: effectiveWindow,
       currentChapterText: includeCurrentInIssues ? effectiveWindow[effectiveWindow.length - 1]?.content : undefined,
       fatigueLexicon,
       roleRoster,
+      allSummaries,
       properNounSources,
       coveredClusterPatterns: coveredPatterns,
     });

@@ -1,7 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadNoAiLexicon, loadRubricProfile, REPO_ROOT } from "../src/config/loader.js";
+import { runCalibration } from "../src/pipeline/calibrate.js";
+import { evaluateBook } from "../src/pipeline/evaluate-book.js";
+import { computeContentSha256 } from "../src/pipeline/evaluate-chapter.js";
 import {
   resolveInkosEvaluationDir,
   syncArcEvaluationToInkos,
@@ -333,5 +337,63 @@ describe("InkOS sidecar evaluation sync", () => {
     expect(cooldown.cooldownMotifs).toContain("热敏纸");
     expect(cooldown.cooldownMotifs).toContain("屏幕全绿");
     expect(cooldown.appliesToChapters).toEqual([14, 16]);
+  });
+
+  it("auto-rolls up book-latest.json and book-latest.md whenever chapters are synced individually", () => {
+    const inkosDir = mkdtempSync(join(tmpdir(), "inkos-rollup-test-"));
+    tempDirs.push(inkosDir);
+
+    syncChapterEvaluationToInkos({ inkosDir, bookId: "高墙与蜂群", result: sampleChapterResult(1) });
+    const second = syncChapterEvaluationToInkos({ inkosDir, bookId: "高墙与蜂群", result: sampleChapterResult(2) });
+
+    expect(second.bookRollupJsonPath).toBeDefined();
+    expect(existsSync(second.bookRollupJsonPath!)).toBe(true);
+    expect(existsSync(second.bookRollupMdPath!)).toBe(true);
+
+    const bookJson = JSON.parse(readFileSync(second.bookRollupJsonPath!, "utf-8")) as BookEvaluationResult;
+    expect(bookJson.chapterCount).toBe(2);
+    expect(bookJson.chapters.map((c) => c.chapter.chapterNumber)).toEqual([1, 2]);
+  });
+
+  it("reuses cached chapter evaluations in incremental book mode with zero LLM calls when content hash matches", async () => {
+    const inkosDir = mkdtempSync(join(tmpdir(), "inkos-inc-test-"));
+    tempDirs.push(inkosDir);
+    const body = "正文内容不变，用于验证增量缓存复用。".repeat(30);
+    const srcPath = join(inkosDir, "0001.md");
+    writeFileSync(srcPath, body, "utf-8");
+
+    const cached = {
+      ...sampleChapterResult(1),
+      contentSha256: computeContentSha256(body),
+      chapter: { ...sampleChapterResult(1).chapter, sourcePath: srcPath },
+    };
+    const synced = syncChapterEvaluationToInkos({ inkosDir, bookId: "高墙与蜂群", result: cached });
+
+    const profile = loadRubricProfile("tomato-scifi");
+    const lexicon = loadNoAiLexicon();
+    const bookRes = await evaluateBook({
+      bookId: "高墙与蜂群",
+      bookTitle: "高墙与蜂群",
+      chapters: [{ adapter: "inkos", meta: cached.chapter, content: body }],
+      profile,
+      lexicon,
+      mode: "full", // Notice: no LLM client passed! If cache wasn't hit, evaluateBook would throw!
+      incremental: true,
+      cacheDir: join(synced.baseDir, "chapters"),
+      includeArcAudit: false,
+    });
+
+    expect(bookRes.chapterCount).toBe(1);
+    expect(bookRes.chapters[0]?.fromCache).toBe(true);
+    expect(bookRes.chapters[0]?.runId).toBe(cached.runId);
+  });
+
+  it("passes the built-in L1 golden calibration manifest", async () => {
+    const report = await runCalibration({
+      manifestPath: join(REPO_ROOT, "datasets/golden/manifest.l1.json"),
+      mode: "l1-only",
+    });
+    expect(report.passed).toBe(true);
+    expect(report.scoreSpread).toBeGreaterThanOrEqual(3.5);
   });
 });

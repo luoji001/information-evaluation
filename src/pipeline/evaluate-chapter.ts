@@ -1,10 +1,25 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { runL1Analysis } from "../analyzers/index.js";
 import { loadFatigueLexicon, type RuntimeLlmConfig } from "../config/loader.js";
 import { runL2Judges } from "../judges/runner.js";
 import type { LlmClient } from "../llm/types.js";
 import type { ChapterEvaluationResult, FatigueLexicon, LoadedChapter, NoAiLexicon, RubricProfile } from "../types.js";
 import { computeFinalVerdict } from "./verdict.js";
+
+export function computeContentSha256(content: string): string {
+  return createHash("sha256").update(content.replace(/\r\n/g, "\n").trim(), "utf-8").digest("hex");
+}
+
+export function computeRubricFingerprint(
+  profile: RubricProfile,
+  lexicon: NoAiLexicon,
+  mode: "full" | "l1-only",
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ mode, profileId: profile.id, weights: profile.weights, thresholds: profile.thresholds, lexiconVersion: lexicon.version }))
+    .digest("hex")
+    .slice(0, 16);
+}
 
 export function createRunId(prefix: string): string {
   const now = new Date();
@@ -38,6 +53,8 @@ export async function evaluateChapter(options: {
   const fatigueLexicon = options.fatigueLexicon ?? loadFatigueLexicon();
   const runId = createRunId("chapter");
   const createdAt = new Date().toISOString();
+  const contentSha256 = computeContentSha256(chapter.content);
+  const rubricFingerprint = computeRubricFingerprint(profile, lexicon, mode);
 
   onProgress?.("L1: 确定性机审（可读性 / 去AI味 / 复读 / 规则 / 跨章疲劳）");
   const l1 = runL1Analysis({
@@ -73,6 +90,8 @@ export async function evaluateChapter(options: {
     mode,
     profileId: profile.id,
     profileName: profile.name,
+    contentSha256,
+    rubricFingerprint,
     chapter: chapter.meta,
     l1,
     l2,

@@ -37,6 +37,8 @@ const RubricProfileSchema = z.object({
     minDimensionForPass: z.number().min(0).max(10),
     minDimensionForRevise: z.number().min(0).max(10),
     maxSevereIssuesForPass: z.number().int().min(0),
+    maxMediumIssuesForPass: z.number().int().min(1).optional(),
+    blockSevereWordOverrun: z.boolean().optional(),
     maxNoAiScoreForPass: z.number().min(0).max(100),
     maxNoAiScoreForRevise: z.number().min(0).max(100),
     maxCrossRepeatRatio: z.number().min(0).max(1),
@@ -144,8 +146,11 @@ export function loadFatigueLexicon(customPath?: string): FatigueLexicon {
   return FatigueLexiconSchema.parse(raw);
 }
 
+export type JudgePreset = "default" | "cross-family";
+
 export interface RuntimeLlmConfig {
   readonly provider: ProviderName;
+  readonly preset: JudgePreset;
   readonly model: string;
   readonly passModels: {
     readonly retention: string;
@@ -170,6 +175,7 @@ export interface RuntimeLlmConfig {
 
 export function resolveRuntimeLlmConfig(overrides?: {
   readonly provider?: ProviderName;
+  readonly preset?: JudgePreset;
   readonly model?: string;
   readonly agyCommand?: string;
   readonly timeoutMs?: number;
@@ -179,28 +185,41 @@ export function resolveRuntimeLlmConfig(overrides?: {
   const provider: ProviderName =
     overrides?.provider ?? (envProvider === "gemini" ? "gemini" : "agy");
 
+  const envPreset = process.env.EVAL_PRESET?.trim().toLowerCase();
+  const preset: JudgePreset =
+    overrides?.preset ?? (envPreset === "cross-family" ? "cross-family" : "default");
+
   const defaultModel =
     provider === "agy"
       ? (process.env.EVAL_AGY_MODEL?.trim() || "gemini-4-neon-high")
       : (process.env.GEMINI_MODEL?.trim() || "gemini-2.5-pro");
 
-  const model = overrides?.model?.trim() || defaultModel;
+  const explicitModel = overrides?.model?.trim();
+  const model = explicitModel || defaultModel;
 
   const parseIntOr = (val: string | undefined, fallback: number): number => {
     const n = Number.parseInt(val ?? "", 10);
     return Number.isFinite(n) && n > 0 ? n : fallback;
   };
 
+  // Cross-family preset (agy only, unless user explicitly pins all passes with --model):
+  // Pair Claude Sonnet 5.5 for retention/prose/compare with Gemini Neon High for long-context logic/arc.
+  const useCrossFamily = provider === "agy" && preset === "cross-family" && !explicitModel;
+  const crossRetentionProse = process.env.EVAL_CROSS_PROSE_MODEL?.trim() || "claude-sonnet-5-5-medium";
+  const crossLogicArc = process.env.EVAL_CROSS_LOGIC_MODEL?.trim() || "gemini-4-neon-high";
+  const crossVerdict = process.env.EVAL_CROSS_VERDICT_MODEL?.trim() || "gemini-4-neon-medium";
+
   return {
     provider,
+    preset,
     model,
     passModels: {
-      retention: overrides?.model?.trim() || process.env.EVAL_MODEL_RETENTION?.trim() || model,
-      logic: overrides?.model?.trim() || process.env.EVAL_MODEL_LOGIC?.trim() || model,
-      prose: overrides?.model?.trim() || process.env.EVAL_MODEL_PROSE?.trim() || model,
-      verdict: overrides?.model?.trim() || process.env.EVAL_MODEL_VERDICT?.trim() || model,
-      compare: overrides?.model?.trim() || process.env.EVAL_MODEL_COMPARE?.trim() || model,
-      arc: overrides?.model?.trim() || process.env.EVAL_MODEL_ARC?.trim() || model,
+      retention: explicitModel || process.env.EVAL_MODEL_RETENTION?.trim() || (useCrossFamily ? crossRetentionProse : model),
+      logic: explicitModel || process.env.EVAL_MODEL_LOGIC?.trim() || (useCrossFamily ? crossLogicArc : model),
+      prose: explicitModel || process.env.EVAL_MODEL_PROSE?.trim() || (useCrossFamily ? crossRetentionProse : model),
+      verdict: explicitModel || process.env.EVAL_MODEL_VERDICT?.trim() || (useCrossFamily ? crossVerdict : model),
+      compare: explicitModel || process.env.EVAL_MODEL_COMPARE?.trim() || (useCrossFamily ? crossRetentionProse : model),
+      arc: explicitModel || process.env.EVAL_MODEL_ARC?.trim() || (useCrossFamily ? crossLogicArc : model),
     },
     agy: {
       command: overrides?.agyCommand?.trim() || process.env.EVAL_AGY_COMMAND?.trim() || "agy",

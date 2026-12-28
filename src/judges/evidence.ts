@@ -33,15 +33,31 @@ export function verifyQuoteInText(quote: string, sourceText: string): boolean {
   return false;
 }
 
-function annotateIssues(issues: readonly EvidenceIssue[], corpus: string): EvidenceIssue[] {
-  return issues.map((issue) => ({
-    ...issue,
-    quoteVerified: verifyQuoteInText(issue.quote, corpus),
-  }));
+function annotateIssues(
+  issues: readonly EvidenceIssue[],
+  corpus: string,
+  priorContextCorpus?: string,
+): EvidenceIssue[] {
+  return issues.map((issue) => {
+    const quoteVerified = verifyQuoteInText(issue.quote, corpus);
+    const trimmedContext = issue.contextQuote?.trim();
+    const hasContextQuote = Boolean(trimmedContext);
+    const contextQuoteVerified =
+      hasContextQuote && priorContextCorpus
+        ? verifyQuoteInText(trimmedContext!, priorContextCorpus)
+        : undefined;
+    return {
+      ...issue,
+      contextQuote: hasContextQuote ? trimmedContext : undefined,
+      quoteVerified,
+      ...(contextQuoteVerified !== undefined ? { contextQuoteVerified } : {}),
+    };
+  });
 }
 
 export function verifyL2Evidence(options: {
   readonly chapterText: string;
+  readonly priorContextText?: string;
   readonly retention: RetentionPassResult;
   readonly logic: LogicPassResult;
   readonly prose: ProsePassResult;
@@ -57,7 +73,7 @@ export function verifyL2Evidence(options: {
     readonly verificationRate: number;
   };
 } {
-  const { chapterText } = options;
+  const { chapterText, priorContextText } = options;
 
   const retention: RetentionPassResult = {
     ...options.retention,
@@ -66,7 +82,7 @@ export function verifyL2Evidence(options: {
 
   const logic: LogicPassResult = {
     ...options.logic,
-    issues: annotateIssues(options.logic.issues, chapterText),
+    issues: annotateIssues(options.logic.issues, chapterText, priorContextText),
   };
 
   const prose: ProsePassResult = {
@@ -89,6 +105,9 @@ export function verifyL2Evidence(options: {
   const allChecks: boolean[] = [
     ...retention.dropOffRisks.map((i) => Boolean(i.quoteVerified)),
     ...logic.issues.map((i) => Boolean(i.quoteVerified)),
+    ...logic.issues
+      .filter((i) => i.contextQuoteVerified !== undefined)
+      .map((i) => Boolean(i.contextQuoteVerified)),
     ...prose.issues.map((i) => Boolean(i.quoteVerified)),
     ...editorial.topFixes.map((i) => Boolean(i.quoteVerified)),
     ...editorial.preserveHighlights.map((i) => Boolean(i.quoteVerified)),

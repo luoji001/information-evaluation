@@ -95,4 +95,18 @@ describe("L1 deterministic analyzers", () => {
     expect(report.rules.truncatedEnding).toBe(true);
     expect(report.issues.some((i) => i.code === "truncated_ending")).toBe(true);
   });
+
+  it("detects modern 2026 LLM broadcast slop (list numbering, timestamp spam, template similes, formal doc titles in dialogue)", () => {
+    const modernSlop = [
+      "上午9:05，他走进机房，目光像游标卡尺般冷。上午9:12，气氛像冰块般凝重。上午9:25，他的话如手术刀般锋利。上午9:38，屏幕跳动。上午9:52，电话响起。",
+      "“第一，把精确到分角的电费公开，第二，立刻限流海外代理，第三，刚刚收到了加急《终端AI工具与热仿真合规核查暂行管理办法》。”",
+      "第一封来自新加坡机房，要求立即清退。第二封来自欧洲合作社，说审批还要十八天。",
+    ].join("\n\n");
+
+    const report = runL1Analysis({ chapter: makeChapter(modernSlop), profile, lexicon });
+    expect(report.noai.dimensions.modernBroadcast).toBeDefined();
+    expect(report.noai.dimensions.modernBroadcast!.score).toBeGreaterThanOrEqual(75);
+    expect(report.noai.totalScore).toBeGreaterThan(8);
+    expect(report.issues.some((i) => i.code === "modern_broadcast_slop")).toBe(true);
+  });
 });

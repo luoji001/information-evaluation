@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveBlindFinalWinner } from "../src/compare/blind-compare.js";
-import { loadRubricProfile } from "../src/config/loader.js";
-import { verifyQuoteInText } from "../src/judges/evidence.js";
+import { loadRubricProfile, resolveRuntimeLlmConfig } from "../src/config/loader.js";
+import { verifyL2Evidence, verifyQuoteInText } from "../src/judges/evidence.js";
 import { computeFinalVerdict } from "../src/pipeline/verdict.js";
 import type { L1Report, L2Report } from "../src/types.js";
 
@@ -190,5 +190,86 @@ describe("Blind A/B order consistency", () => {
     const res = resolveBlindFinalWinner("V1", "V2");
     expect(res.finalWinner).toBe("INCONSISTENT");
     expect(res.consistent).toBe(false);
+  });
+});
+
+describe("Calibrated verdict gates & cross-chapter evidence", () => {
+  it("downgrades PASS to REVISE when verified medium issues exceed maxMediumIssuesForPass", () => {
+    const l2 = mockL2({ retention: 8.1, logic: 8.0, prose: 7.9 });
+    const manyMediums = Array.from({ length: 5 }, (_, idx) => ({
+      severity: "medium" as const,
+      title: `中度问题${idx + 1}`,
+      quote: "真实正文片段示例",
+      quoteVerified: true,
+      explanation: "存在明显节奏或逻辑瑕疵",
+      fixSuggestion: "精简重写",
+    }));
+    const v = computeFinalVerdict({
+      profile,
+      l1: mockL1(),
+      l2: {
+        ...l2,
+        retention: { ...l2.retention, dropOffRisks: manyMediums },
+      },
+    });
+    expect(v.status).toBe("REVISE");
+    expect(v.exitCode).toBe(2);
+    expect(v.mediumIssueCount).toBe(5);
+  });
+
+  it("downgrades PASS to REVISE when severe word count overrun exists", () => {
+    const l1Over = mockL1({
+      issues: [
+        {
+          code: "word_count_severely_over",
+          category: "readability",
+          severity: "medium",
+          message: "单章严重超长（5291 字，上限 3300 字）",
+        },
+      ],
+    });
+    const v = computeFinalVerdict({
+      profile,
+      l1: l1Over,
+      l2: mockL2({ retention: 8.2, logic: 8.3, prose: 7.6 }),
+    });
+    expect(v.status).toBe("REVISE");
+    expect(v.reasons.some((r) => r.includes("字数严重超出"))).toBe(true);
+  });
+
+  it("verifies Pass 2 cross-chapter contextQuote against priorContextText", () => {
+    const l2 = mockL2({ retention: 8, logic: 7, prose: 8 });
+    const verified = verifyL2Evidence({
+      chapterText: "陈屿说：“昨晚已经把双盲脚本发出去了。”",
+      priorContextText: "第1章摘要：上海清晨05:35经匿名跳板发出双盲审计包，剥离了星火内部特征。",
+      retention: l2.retention,
+      logic: {
+        ...l2.logic,
+        issues: [
+          {
+            severity: "severe",
+            title: "匿名发包时间口径冲突",
+            quote: "昨晚已经把双盲脚本发出去了",
+            contextQuote: "上海清晨05:35经匿名跳板发出双盲审计包",
+            explanation: "时间与匿名口径打架",
+            fixSuggestion: "修正时间表述",
+          },
+        ],
+      },
+      prose: l2.prose,
+      editorial: l2.editorial,
+    });
+    expect(verified.logic.issues[0]?.quoteVerified).toBe(true);
+    expect(verified.logic.issues[0]?.contextQuoteVerified).toBe(true);
+    expect(verified.evidenceStats.verifiedCitations).toBe(2);
+  });
+
+  it("routes cross-family preset to Claude for retention/prose and Gemini for logic/arc on agy", () => {
+    const cfg = resolveRuntimeLlmConfig({ provider: "agy", preset: "cross-family" });
+    expect(cfg.preset).toBe("cross-family");
+    expect(cfg.passModels.retention).toContain("claude");
+    expect(cfg.passModels.prose).toContain("claude");
+    expect(cfg.passModels.logic).toContain("gemini");
+    expect(cfg.passModels.arc).toContain("gemini");
   });
 });

@@ -12,15 +12,16 @@ import {
 } from "./text-utils.js";
 
 const WEIGHTS = {
-  cliche: 0.16,
-  stock: 0.11,
-  emotion: 0.11,
-  template: 0.15,
-  structure: 0.13,
-  dilution: 0.10,
-  formula: 0.08,
-  defaultword: 0.07,
-  dialogueMechanical: 0.09,
+  cliche: 0.14,
+  stock: 0.10,
+  emotion: 0.10,
+  template: 0.13,
+  structure: 0.11,
+  dilution: 0.09,
+  formula: 0.07,
+  defaultword: 0.06,
+  dialogueMechanical: 0.08,
+  modernBroadcast: 0.12,
 } as const;
 
 function countPhraseHits(text: string, phrases: readonly string[]): { total: number; hits: string[] } {
@@ -212,6 +213,53 @@ export function analyzeNoAi(content: string, lexicon: NoAiLexicon): { metrics: N
     detail: dialogueDetail,
   };
 
+  // 10. Modern 2026 LLM broadcast / list / simile / timestamp tics
+  const listBroadcastPatterns = [
+    /第一[，、：][^。！？\n]{4,60}第二[，、：]/g,
+    /第一封[^。！？\n]{2,80}第二封/g,
+    /第一笔[^。！？\n]{2,80}第二笔/g,
+    /第一组[^。！？\n]{2,80}第二组/g,
+    /(?:^|\n)\s*一、[ \S]{4,60}\n\s*二、/g,
+  ];
+  const listHits: string[] = [];
+  for (const re of listBroadcastPatterns) {
+    for (const m of content.matchAll(re)) {
+      listHits.push(m[0]!.trim().slice(0, 32));
+    }
+  }
+
+  const timestampMatches =
+    content.match(/(?:\b\d{1,2}:\d{2}\b|(?:凌晨|上午|中午|下午|傍晚|晚上|深夜)[一二三四五六七八九十两\d]{1,2}点[零一二三四五六七八九十半\d]{1,3}分?)/g) ??
+    [];
+  const excessTimestamps = Math.max(0, timestampMatches.length - 4);
+
+  const templateSimileMatches = content.match(/[像如宛若][^，。！？\n“”「」]{1,10}般[^，。！？\n]{0,4}/g) ?? [];
+  const excessSimiles = Math.max(0, templateSimileMatches.length - 1);
+
+  const formalDocInDialogue: string[] = [];
+  for (const dlg of dialogues) {
+    for (const m of dlg.matchAll(/《([^》]{10,40})》/g)) {
+      formalDocInDialogue.push(m[0]!);
+    }
+  }
+
+  const modernRaw =
+    listHits.length * 32 +
+    excessTimestamps * 10 +
+    excessSimiles * 18 +
+    formalDocInDialogue.length * 26;
+  const modernBroadcastScore = round2(clamp(modernRaw, 0, 100));
+  const modernHits = [
+    ...listHits.slice(0, 3),
+    ...formalDocInDialogue.slice(0, 2),
+    ...templateSimileMatches.slice(0, 3),
+  ].slice(0, 6);
+  const modernBroadcast: NoAiDimensionScore = {
+    score: modernBroadcastScore,
+    hits: modernHits,
+    detail: `清单序号播报 ${listHits.length} 处、精确报时 ${timestampMatches.length} 次、模板明喻「像…般」 ${templateSimileMatches.length} 次、对白长公文标题 ${formalDocInDialogue.length} 处`,
+  };
+
   const totalScore = round2(
     cliche.score * WEIGHTS.cliche +
       stock.score * WEIGHTS.stock +
@@ -221,7 +269,8 @@ export function analyzeNoAi(content: string, lexicon: NoAiLexicon): { metrics: N
       dilution.score * WEIGHTS.dilution +
       formula.score * WEIGHTS.formula +
       defaultword.score * WEIGHTS.defaultword +
-      dialogueMechanical.score * WEIGHTS.dialogueMechanical,
+      dialogueMechanical.score * WEIGHTS.dialogueMechanical +
+      modernBroadcast.score * WEIGHTS.modernBroadcast,
   );
 
   const metrics: NoAiMetrics = {
@@ -237,6 +286,7 @@ export function analyzeNoAi(content: string, lexicon: NoAiLexicon): { metrics: N
       formula,
       defaultword,
       dialogueMechanical,
+      modernBroadcast,
     },
   };
 
@@ -279,6 +329,17 @@ export function analyzeNoAi(content: string, lexicon: NoAiLexicon): { metrics: N
       message: `人物对白偏机械/说明书化（${dialogueMechanical.detail}）`,
       quote: dialogueMechanical.hits.slice(0, 3).join(" / ") || undefined,
       suggestion: "拆短大段讲解台词，加入打断、反问、口头禅与潜台词。",
+    });
+  }
+
+  if (modernBroadcast.score >= 45) {
+    issues.push({
+      code: "modern_broadcast_slop",
+      category: "noai",
+      severity: modernBroadcast.score >= 75 ? "medium" : "mild",
+      message: `检出高频新式模型播报/模板习气（${modernBroadcast.detail}）`,
+      quote: modernBroadcast.hits.slice(0, 3).join(" / ") || undefined,
+      suggestion: "打散“第一/第二”清单序号与长公文台词，削减机械报时和“像……般”明喻，用短促交互动作自然带出信息。",
     });
   }
 
