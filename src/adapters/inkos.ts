@@ -9,6 +9,7 @@ import type {
   RoleRosterEntry,
   StructuredChapterSummary,
   StructuredHookEntry,
+  WritingMode,
 } from "../types.js";
 
 interface InkosBookJson {
@@ -17,6 +18,7 @@ interface InkosBookJson {
   readonly platform?: string;
   readonly genre?: string;
   readonly evalProfile?: string;
+  readonly writingMode?: WritingMode;
   readonly chapterWordCount?: number;
   readonly minChapterLength?: number;
   readonly maxChapterLength?: number;
@@ -66,6 +68,7 @@ export interface LoadedInkosArcContext {
   readonly bookTitle: string;
   readonly genre?: string;
   readonly evalProfile?: string;
+  readonly writingMode?: WritingMode;
   readonly fromChapter: number;
   readonly toChapter: number;
   readonly windowChapters: readonly PreviousChapterSnippet[];
@@ -74,6 +77,7 @@ export interface LoadedInkosArcContext {
   readonly structuredHooks: readonly StructuredHookEntry[];
   readonly roleRoster: RoleRoster;
   readonly outlineDigest?: string;
+  readonly dailyIdeas?: string;
   readonly bookRules?: string;
   readonly styleGuide?: string;
 }
@@ -86,6 +90,91 @@ function readTextIfExists(filePath: string, maxChars?: number): string | undefin
     return `${raw.slice(0, maxChars)}\n...[已截断，原文共 ${raw.length} 字]`;
   }
   return raw;
+}
+
+const DAILY_IDEAS_JOURNAL_MARKER = "<!-- DAILY_IDEAS_JOURNAL_START -->";
+
+/**
+ * Read `story/daily_ideas.md` while always preserving the top metadata/update date tag,
+ * active `待串联` pool rows, and the newest (tail) dated journal entries when the file grows long.
+ */
+export function readDailyIdeasTail(filePath: string, maxChars = 4500): string | undefined {
+  if (!existsSync(filePath)) return undefined;
+  const raw = readFileSync(filePath, "utf-8").trim();
+  if (!raw) return undefined;
+  if (raw.length <= maxChars) return raw;
+
+  const markerIdx = raw.indexOf(DAILY_IDEAS_JOURNAL_MARKER);
+  const journalHeadingMatch = markerIdx === -1
+    ? raw.match(/^##\s+(?:二、每日灵感创作区|2\.\s+Daily Journal).*$/m)
+    : null;
+  const splitIdx = markerIdx !== -1
+    ? markerIdx
+    : (journalHeadingMatch?.index ?? -1);
+
+  if (splitIdx !== -1) {
+    const upper = raw.slice(0, splitIdx).trim();
+    const journal = raw.slice(splitIdx).trim();
+
+    // Preserve header/date-tag lines + active pending rows from upper pool
+    const upperLines = upper.split(/\r?\n/);
+    const headerLines: string[] = [];
+    const tableHeaderLines: string[] = [];
+    const pendingRows: string[] = [];
+    let inTable = false;
+    for (const line of upperLines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("|")) {
+        inTable = true;
+        if (tableHeaderLines.length < 2) {
+          tableHeaderLines.push(line);
+        } else if (trimmed.includes("待串联") || /pending/i.test(trimmed)) {
+          pendingRows.push(line);
+        }
+      } else if (!inTable) {
+        headerLines.push(line);
+      }
+    }
+
+    const headBudget = Math.min(1800, Math.floor(maxChars * 0.42));
+    const upperParts = [
+      headerLines.join("\n").trim(),
+      pendingRows.length > 0 ? [...tableHeaderLines, ...pendingRows].join("\n") : "",
+    ].filter(Boolean);
+    let compactUpper = upperParts.join("\n\n").trim();
+    if (compactUpper.length > headBudget) {
+      compactUpper = `${compactUpper.slice(0, headBudget)}\n...[早期速记行已省略]`;
+    }
+
+    const remaining = Math.max(800, maxChars - compactUpper.length - 80);
+    let compactJournal = journal;
+    if (journal.length > remaining) {
+      const journalLines = journal.split(/\r?\n/);
+      const titleLines: string[] = [];
+      let bodyStart = 0;
+      for (let i = 0; i < journalLines.length; i += 1) {
+        const line = journalLines[i]!;
+        if (line.trim() === DAILY_IDEAS_JOURNAL_MARKER || /^##\s+/.test(line.trim())) {
+          titleLines.push(line);
+          bodyStart = i + 1;
+          if (/^##\s+/.test(line.trim())) break;
+        }
+      }
+      const journalBody = journalLines.slice(bodyStart).join("\n").trim();
+      const tailBudget = Math.max(400, remaining - titleLines.join("\n").length - 60);
+      const tail = journalBody.length > tailBudget
+        ? `...[早期日期灵感已折叠，以下保留最新内容]\n${journalBody.slice(-tailBudget).trimStart()}`
+        : journalBody;
+      compactJournal = [...titleLines, "", tail].join("\n").trim();
+    }
+
+    return `${compactUpper}\n\n${compactJournal}`.trim();
+  }
+
+  // Fallback for freeform daily_ideas.md without dual-zone marker: keep head (with date tag) + newest tail
+  const headSize = Math.min(600, Math.floor(maxChars * 0.2));
+  const tailSize = Math.max(400, maxChars - headSize - 60);
+  return `${raw.slice(0, headSize).trimEnd()}\n\n...[中间早期内容已省略，原文共 ${raw.length} 字]\n\n${raw.slice(-tailSize).trimStart()}`;
 }
 
 export function stripChapterMarkdownHeader(raw: string): { title?: string; body: string } {
@@ -565,8 +654,12 @@ export function loadInkosChapter(options: {
     roleCards: loadRoleCards(sourceDir),
     roleRoster,
     outlineDigest: loadOutlineDigest(sourceDir, options.chapterNumber),
+    dailyIdeas: readDailyIdeasTail(join(sourceDir, "story", "daily_ideas.md"), 4500),
     previousChapters,
   };
+
+  const writingMode: WritingMode =
+    bookJson.writingMode === "outline" ? "outline" : "discovery";
 
   const meta: ChapterMeta = {
     bookId: bookJson.id ?? options.bookId,
@@ -574,6 +667,7 @@ export function loadInkosChapter(options: {
     genre: bookJson.genre,
     platform: bookJson.platform,
     evalProfile: bookJson.evalProfile?.trim() || undefined,
+    writingMode,
     chapterNumber: target.number,
     chapterTitle: title || target.title,
     sourcePath: target.filePath,
@@ -629,11 +723,15 @@ export function loadInkosArcContext(options: {
   const structuredHooks = loadStructuredHooks(sourceDir, snapshotChapter);
   const roleRoster = loadRoleRoster(sourceDir);
 
+  const writingMode: WritingMode =
+    bookJson.writingMode === "outline" ? "outline" : "discovery";
+
   return {
     bookId: bookJson.id ?? options.bookId,
     bookTitle: bookJson.title ?? options.bookId,
     genre: bookJson.genre,
     evalProfile: bookJson.evalProfile?.trim() || undefined,
+    writingMode,
     fromChapter,
     toChapter: actualToChapter,
     windowChapters,
@@ -642,6 +740,7 @@ export function loadInkosArcContext(options: {
     structuredHooks,
     roleRoster,
     outlineDigest: loadOutlineDigest(sourceDir, actualToChapter),
+    dailyIdeas: readDailyIdeasTail(join(sourceDir, "story", "daily_ideas.md"), 4500),
     bookRules: readTextIfExists(join(sourceDir, "story", "book_rules.md"), 2500),
     styleGuide: readTextIfExists(join(sourceDir, "story", "style_guide.md"), 2500),
   };

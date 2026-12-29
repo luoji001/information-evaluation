@@ -9,6 +9,7 @@ import type {
   RubricProfile,
   StructuredChapterSummary,
   StructuredHookEntry,
+  WritingMode,
 } from "../types.js";
 
 const COMMON_EVIDENCE_RULES = `
@@ -29,6 +30,9 @@ function formatChapterHeader(chapter: LoadedChapter, profile: RubricProfile): st
   const parts = [
     `书名：${chapter.meta.bookTitle ?? "未知"}`,
     `题材档位：${profile.name}（${chapter.meta.genre ?? "未标注"}）`,
+    ...(chapter.meta.writingMode === "discovery"
+      ? ["创作模式：每日灵感串联（discovery 开放沙盘，无预设百章硬剧本）"]
+      : []),
     `章节：${chapter.meta.chapterNumber ? `第${chapter.meta.chapterNumber}章 ` : ""}${chapter.meta.chapterTitle}`,
     `题材审查侧重：${profile.genreGuidance}`,
   ];
@@ -188,9 +192,14 @@ export function buildLogicPrompt(chapter: LoadedChapter, profile: RubricProfile)
   systemPrompt: string;
   userPrompt: string;
 } {
+  const discoveryLogicNote =
+    chapter.meta.writingMode === "discovery"
+      ? "\n- **每日灵感串联模式（discovery）特别守则**：本书不按预先写死的百章大纲填空，允许本章自然引入新鲜日常切面、新事件或新支线——**严禁因剧情未遵循某种预设大纲走向而扣分**；请重点把关：新长出的情节是否与【已发生前文事实、人物性格边界、量化账本与信息时滞】严丝合缝，且不沦为与前文主干彻底割裂的孤立段子。"
+      : "";
+
   const systemPrompt = `
 你是一位专盯漏洞、设定吃书、时间线断裂、数字账目、物理常识穿帮与人物智商崩坏的网文逻辑审校专家。
-本轮你**只评审一个视角：逻辑自洽性与长篇连续性**。不要被爽感或华丽辞藻迷惑，只认事实、物理约束、因果与动机。
+本轮你**只评审一个视角：逻辑自洽性与长篇连续性**。不要被爽感或华丽辞藻迷惑，只认事实、物理约束、因果与动机。${discoveryLogicNote}
 
 请重点核查 4 项（0–10 分，可打一位小数）：
 1. **causality（章内因果与硬事实）**：事件推进是否有合理因由？物理/工程条件、信号/联网状态、时间差、地点移动、数字/金额/耗时账目有没有前后打架或硬穿帮？
@@ -393,6 +402,7 @@ export function buildBlindComparePrompt(options: {
 export function buildArcAuditPrompt(options: {
   readonly bookTitle: string;
   readonly genre?: string;
+  readonly writingMode?: WritingMode;
   readonly profile: RubricProfile;
   readonly fromChapter: number;
   readonly toChapter: number;
@@ -401,6 +411,7 @@ export function buildArcAuditPrompt(options: {
   readonly fatigue: ArcFatigueMetrics;
   readonly structuredHooks: readonly StructuredHookEntry[];
   readonly outlineDigest?: string;
+  readonly dailyIdeas?: string;
 }): {
   systemPrompt: string;
   userPrompt: string;
@@ -408,6 +419,7 @@ export function buildArcAuditPrompt(options: {
   const {
     bookTitle,
     genre,
+    writingMode,
     profile,
     fromChapter,
     toChapter,
@@ -416,9 +428,11 @@ export function buildArcAuditPrompt(options: {
     fatigue,
     structuredHooks,
     outlineDigest,
+    dailyIdeas,
   } = options;
 
   const arcCriteria = profile.arcAuditCriteria;
+  const isDiscovery = writingMode === "discovery";
   const isRealistic = profile.narrativeStyle === "realistic-drama" || profile.narrativeStyle === "literary";
   const structureExamples =
     arcCriteria?.structureExamples ??
@@ -433,11 +447,15 @@ export function buildArcAuditPrompt(options: {
   const preserveToneRule = isRealistic
     ? "严禁为了追求廉价刺激给出“把小人物改成一路打脸爽文”的跑偏建议，同时也要严防沉闷注水与情绪原地打转"
     : "严禁给出“削弱核心看点、变慢热说教”的错误建议";
-  const directiveExamples =
-    arcCriteria?.directiveExamples ??
-    (isRealistic
-      ? "下一阶段切入什么新生活/职场切面、推进哪位核心人物的生存/淘汰线、引入什么真实两难代价、避开哪些重复场景与情绪套路"
-      : "下一阶段换什么战场/召回哪条线/允许承受什么真实代价/埋什么人物种子/避开哪些套路");
+  const directiveExamples = isDiscovery
+    ? "如何把【每日灵感池】里待串联的新想法与【已有活跃/停滞伏笔或核心角色】有机编织在一起、下一阶段切入什么新生活/职场切面、避免哪些孤立段子化或重复场景套路（严禁强行替作者编造死板的百章结局）"
+    : (arcCriteria?.directiveExamples ??
+      (isRealistic
+        ? "下一阶段切入什么新生活/职场切面、推进哪位核心人物的生存/淘汰线、引入什么真实两难代价、避开哪些重复场景与情绪套路"
+        : "下一阶段换什么战场/召回哪条线/允许承受什么真实代价/埋什么人物种子/避开哪些套路"));
+  const fifthDimensionDesc = isDiscovery
+    ? "**foreshadowingReadiness（有机串联与暗线生长力 — Discovery 模式）**：本书采用“每日灵感串联”的开放生长写法，不要求提前预设百章固定剧本。请重点核查：近阶段由日常灵感长出的零散场景，是否正被巧妙编织回已有核心人物、组织矛盾与未收束伏笔池（防止滑向东一榔头西一棒子的孤立段子合集）？若【每日灵感池】存在待串联碎片，请主动给出把它们钩回旧线头的编织建议！"
+    : "**foreshadowingReadiness（后文大节点前置铺垫）**：对照【后续大纲节点】，未来 15–25 章即将爆发的关键转折或命运分岔，现在有没有提前埋下性格、利益与伏笔的草蛇灰线？";
 
   const systemPrompt = `
 你是一位统筹长篇连载的**首席主编（宏观弧光与节奏架构师）**。
@@ -448,7 +466,7 @@ export function buildArcAuditPrompt(options: {
 2. **castAndThreadBalance（角色均衡、人物层次与明暗双线）**：仍在场的核心角色和长线核心悬念是否离线太久（已退场/淘汰角色除外）？是否被单一脸谱角色霸屏导致故事格局变窄？
 3. **stakesAndCost（风险真实度与主角代价）**：主角是否长期无伤通关、次次精准预判、从未承受真实损失、妥协或两难抉择（或反之，长期纯被动挨打毫无主体性选择）？
 4. **pacingBreathing（张弛节奏与活人呼吸感）**：是否连续多章全程紧绷或情绪单调、人物沦为工作状态机/捧哏播报机，缺少烟火气与真实人际温度？
-5. **foreshadowingReadiness（后文大节点前置铺垫）**：对照【后续大纲节点】，未来 15–25 章即将爆发的关键转折或命运分岔，现在有没有提前埋下性格、利益与伏笔的草蛇灰线？
+5. ${fifthDimensionDesc}
 
 **黄金守则：保护亮点！**
 - 必须明确提炼 \`mustKeepStrengths\`（本区间做得最好的核心优势，如${keepStrengthExamples}），${preserveToneRule}；
@@ -504,7 +522,7 @@ export function buildArcAuditPrompt(options: {
       : "";
 
   const userPrompt = [
-    `书名：《${bookTitle}》 | 题材：${genre ?? profile.name} | 体检区间：第 ${fromChapter}–${toChapter} 章`,
+    `书名：《${bookTitle}》 | 题材：${genre ?? profile.name}${isDiscovery ? " | 创作模式：每日灵感串联（discovery）" : ""} | 体检区间：第 ${fromChapter}–${toChapter} 章`,
     profile.preserveStrengths?.length
       ? `【题材必须保持的正向基因】\n${profile.preserveStrengths.map((s) => `- ${s}`).join("\n")}`
       : "",
@@ -514,7 +532,10 @@ export function buildArcAuditPrompt(options: {
       ? `【近阶段各章首尾原文采样（专用于核查开篇起手式与章末断章方式是否雷同套娃）】\n${openCloseSamples}`
       : "",
     activeHooksBlock ? `【全书当前未收束伏笔池】\n${activeHooksBlock}` : "",
-    outlineDigest ? `【作品框架与未来大纲预告（用于前置铺垫核查）】\n${outlineDigest}` : "",
+    dailyIdeas ? `【作者每日灵感碎片池（可用于识别待串联素材与旧线头编织机会）】\n${dailyIdeas}` : "",
+    outlineDigest
+      ? `【${isDiscovery ? "开放沙盘与主题方向参考（非固定剧本）" : "作品框架与未来大纲预告（用于前置铺垫核查）"}】\n${outlineDigest}`
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n");

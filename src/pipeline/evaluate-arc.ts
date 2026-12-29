@@ -12,6 +12,7 @@ import type {
   LlmUsage,
   RubricProfile,
   StructuredChapterSummary,
+  WritingMode,
 } from "../types.js";
 import { createRunId } from "./evaluate-chapter.js";
 
@@ -33,11 +34,12 @@ export function buildArcSteeringBrief(options: {
   readonly bookTitle: string;
   readonly fromChapter: number;
   readonly toChapter: number;
+  readonly writingMode?: WritingMode;
   readonly profile: RubricProfile;
   readonly fatigue: ArcFatigueMetrics;
   readonly audit?: ArcAuditPassResult;
 }): string {
-  const { bookTitle, fromChapter, toChapter, profile, fatigue, audit } = options;
+  const { bookTitle, fromChapter, toChapter, writingMode, profile, fatigue, audit } = options;
 
   const strengths = dedupeStrings([
     ...(audit?.mustKeepStrengths ?? []),
@@ -113,10 +115,16 @@ export function buildArcSteeringBrief(options: {
       lines.push(`${i + 1}. ${directives[i]}`);
     }
   } else {
-    const fallback = profile.arcAuditCriteria?.fallbackDirectives ?? [
-      "避免复用近 3 章相同的场景闭环与单一事件模板，切换新切面、新视角或新博弈维度。",
-      "为各方角色赋予站得住脚的利益与处境逻辑，避免脸谱化工具人；让主角面对真实代价或两难选择以拉高张力。",
-    ];
+    const fallback =
+      writingMode === "discovery"
+        ? [
+            "优先从作者最新的每日灵感碎片中选取 1–2 个鲜活切面，自然钩回现有活跃伏笔或老角色，避免写成脱离主干人物的孤立段子。",
+            "保持人物当下真实处境与财务/规则边界，不强行把故事掰向预设结局，让新矛盾与代价自然生长。",
+          ]
+        : (profile.arcAuditCriteria?.fallbackDirectives ?? [
+            "避免复用近 3 章相同的场景闭环与单一事件模板，切换新切面、新视角或新博弈维度。",
+            "为各方角色赋予站得住脚的利益与处境逻辑，避免脸谱化工具人；让主角面对真实代价或两难选择以拉高张力。",
+          ]);
     for (let i = 0; i < fallback.length; i += 1) {
       lines.push(`${i + 1}. ${fallback[i]}`);
     }
@@ -184,6 +192,7 @@ export async function evaluateArc(options: {
     const { systemPrompt, userPrompt } = buildArcAuditPrompt({
       bookTitle: context.bookTitle,
       genre: context.genre,
+      writingMode: context.writingMode,
       profile,
       fromChapter: context.fromChapter,
       toChapter: context.toChapter,
@@ -192,6 +201,7 @@ export async function evaluateArc(options: {
       fatigue,
       structuredHooks: context.structuredHooks,
       outlineDigest: context.outlineDigest,
+      dailyIdeas: context.dailyIdeas,
     });
     const out = await options.client.generateStructured({
       model: options.llmConfig.passModels.arc,
@@ -210,6 +220,7 @@ export async function evaluateArc(options: {
     bookTitle: context.bookTitle,
     fromChapter: context.fromChapter,
     toChapter: context.toChapter,
+    writingMode: context.writingMode,
     profile,
     fatigue,
     audit,

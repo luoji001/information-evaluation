@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadInkosChapter } from "../src/adapters/inkos.js";
+import { loadInkosArcContext, loadInkosChapter, readDailyIdeasTail } from "../src/adapters/inkos.js";
 import { analyzeArcFatigueForChapter } from "../src/analyzers/arc-fatigue.js";
 import { runL1Analysis } from "../src/analyzers/index.js";
 import {
@@ -11,7 +11,8 @@ import {
   loadRubricProfile,
   resolveEffectiveFatigueLexicon,
 } from "../src/config/loader.js";
-import { buildArcAuditPrompt, buildRetentionPrompt } from "../src/judges/prompts.js";
+import { buildArcAuditPrompt, buildLogicPrompt, buildRetentionPrompt } from "../src/judges/prompts.js";
+import { buildArcSteeringBrief } from "../src/pipeline/evaluate-arc.js";
 import type { LoadedChapter, PreviousChapterSnippet } from "../src/types.js";
 
 const tempDirs: string[] = [];
@@ -241,5 +242,158 @@ describe("Multi-genre decoupling", () => {
     });
     expect(scifiArc.systemPrompt).toContain("考场翻绿");
     expect(scifiArc.systemPrompt).toContain("电费现金流");
+  });
+
+  it("supports discovery (daily-idea weaving) mode across adapter, logic pass, arc audit, and steering brief", () => {
+    const root = mkdtempSync(join(tmpdir(), "eval-discovery-test-"));
+    tempDirs.push(root);
+    const source = join(root, "works", "江北测试", "source");
+    mkdirSync(join(source, "chapters"), { recursive: true });
+    mkdirSync(join(source, "story", "state"), { recursive: true });
+
+    writeFileSync(
+      join(source, "book.json"),
+      JSON.stringify({
+        id: "江北测试",
+        title: "江北测试",
+        genre: "现实职场生存",
+        evalProfile: "workplace-survival",
+        writingMode: "discovery",
+      }),
+    );
+    writeFileSync(
+      join(source, "story", "daily_ideas.md"),
+      "| idea-20261228-01 | 2026-12-28 | 待串联 | 会议话术 | hook_325 | 周例会老板要求每个人自评最差同事 |",
+    );
+    writeFileSync(join(source, "chapters", "0001_开局.md"), "# 第1章 开局\n\n许沉在工位核对排期。");
+    writeFileSync(join(source, "chapters", "0002_次日.md"), "# 第2章 次日\n\n午休时茶水间传出新风声。");
+
+    const loaded = loadInkosChapter({ inkosDir: root, bookId: "江北测试", chapterNumber: 2 });
+    expect(loaded.meta.writingMode).toBe("discovery");
+    expect(loaded.storyContext?.dailyIdeas).toContain("周例会老板要求每个人自评最差同事");
+
+    const arcCtx = loadInkosArcContext({ inkosDir: root, bookId: "江北测试", window: 2 });
+    expect(arcCtx.writingMode).toBe("discovery");
+    expect(arcCtx.dailyIdeas).toContain("idea-20261228-01");
+
+    const profile = loadRubricProfile(undefined, loaded.meta.genre, loaded.meta.evalProfile);
+    const logicPrompt = buildLogicPrompt(loaded, profile);
+    expect(logicPrompt.systemPrompt).toContain("每日灵感串联模式（discovery）");
+    expect(logicPrompt.userPrompt).toContain("创作模式：每日灵感串联");
+
+    const arcPrompt = buildArcAuditPrompt({
+      bookTitle: arcCtx.bookTitle,
+      genre: arcCtx.genre,
+      writingMode: arcCtx.writingMode,
+      profile,
+      fromChapter: 1,
+      toChapter: 2,
+      windowSummaries: [{ chapter: 1, title: "一", events: "排期留痕" }],
+      fatigue: {
+        windowSize: 2,
+        overusedMotifs: [],
+        cooldownMotifs: [],
+        starvedPrimaryRoles: [],
+        stalledHooks: [],
+        consecutiveHighTensionChapters: 1,
+      },
+      structuredHooks: [],
+      dailyIdeas: arcCtx.dailyIdeas,
+    });
+    expect(arcPrompt.systemPrompt).toContain("有机串联与暗线生长力");
+    expect(arcPrompt.systemPrompt).not.toContain("未来 15–25 章即将爆发");
+    expect(arcPrompt.userPrompt).toContain("作者每日灵感碎片池");
+    expect(arcPrompt.userPrompt).toContain("周例会老板要求每个人自评最差同事");
+
+    const brief = buildArcSteeringBrief({
+      bookTitle: arcCtx.bookTitle,
+      fromChapter: 1,
+      toChapter: 2,
+      writingMode: "discovery",
+      profile,
+      fatigue: {
+        windowSize: 2,
+        overusedMotifs: [],
+        cooldownMotifs: [],
+        starvedPrimaryRoles: [],
+        stalledHooks: [],
+        consecutiveHighTensionChapters: 1,
+      },
+    });
+    expect(brief).toContain("每日灵感碎片");
+    expect(brief).toContain("不强行把故事掰向预设结局");
+  });
+
+  it("defaults InkOS books without writingMode to discovery, honors explicit outline, and tail-reads long daily_ideas.md", () => {
+    const root = mkdtempSync(join(tmpdir(), "eval-default-discovery-test-"));
+    tempDirs.push(root);
+
+    // Book without explicit writingMode -> defaults to discovery
+    const defaultSrc = join(root, "works", "默认生长书", "source");
+    mkdirSync(join(defaultSrc, "chapters"), { recursive: true });
+    mkdirSync(join(defaultSrc, "story"), { recursive: true });
+    writeFileSync(
+      join(defaultSrc, "book.json"),
+      JSON.stringify({ id: "默认生长书", title: "默认生长书", genre: "现实职场生存" }),
+    );
+    writeFileSync(join(defaultSrc, "chapters", "0001_起手.md"), "# 第1章 起手\n\n周一下午开项目例会。");
+    writeFileSync(join(defaultSrc, "chapters", "0002_次日.md"), "# 第2章 次日\n\n周二早上有新通知。");
+
+    // Long daily_ideas.md > 4500 chars with header date tag, pending row, old filler days, and newest today entry
+    const oldFiller = Array.from({ length: 12 }, (_, idx) =>
+      `### 2026-12-${String(idx + 1).padStart(2, "0")}\n- ${"这是一段早期过时的日常随记内容，用于验证超长文档截断时不会裁掉最新日期。".repeat(12)}`,
+    ).join("\n\n");
+    const longDailyIdeas = [
+      "# 每日灵感创作文档（Discovery 生长模式）",
+      "",
+      "> 创作模式：`discovery`（园丁 / 每日灵感串联）",
+      "> 最后更新：`2026-12-29 10:30` <!-- DAILY_IDEAS_UPDATED: 2026-12-29 10:30 -->",
+      "",
+      "## 一、快速灵感池（短句速记与串联状态）",
+      "",
+      "| idea_id | 记录日期 | 状态 | 标签 | 建议关联线头 | 灵感碎片内容 |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "| idea-20261201-01 | 2026-12-01 | 已串联（第1章） | 旧条目 | - | 已用过的旧片段 |",
+      "| idea-20261229-01 | 2026-12-29 | 待串联 | 关键冲突 | hook_a | 最新待串联的核心冲突点 |",
+      "",
+      "<!-- DAILY_IDEAS_JOURNAL_START -->",
+      "## 二、每日灵感创作区（按日期持续更新）",
+      "",
+      oldFiller,
+      "",
+      "### 2026-12-29",
+      "- 今天最新拍板：把午休茶水间对话直接接到周五绩效复核单上。",
+      "",
+    ].join("\n");
+    const dailyIdeasFile = join(defaultSrc, "story", "daily_ideas.md");
+    writeFileSync(dailyIdeasFile, longDailyIdeas);
+    expect(longDailyIdeas.length).toBeGreaterThan(4500);
+
+    const tailed = readDailyIdeasTail(dailyIdeasFile, 2200)!;
+    expect(tailed).toContain("最后更新：`2026-12-29 10:30`");
+    expect(tailed).toContain("最新待串联的核心冲突点");
+    expect(tailed).not.toContain("已用过的旧片段");
+    expect(tailed).toContain("### 2026-12-29");
+    expect(tailed).toContain("把午休茶水间对话直接接到周五绩效复核单上");
+
+    const ch = loadInkosChapter({ inkosDir: root, bookId: "默认生长书", chapterNumber: 2 });
+    expect(ch.meta.writingMode).toBe("discovery");
+    expect(ch.storyContext?.dailyIdeas).toContain("最后更新：`2026-12-29 10:30`");
+    expect(ch.storyContext?.dailyIdeas).toContain("把午休茶水间对话直接接到周五绩效复核单上");
+
+    const arc = loadInkosArcContext({ inkosDir: root, bookId: "默认生长书", window: 2 });
+    expect(arc.writingMode).toBe("discovery");
+    expect(arc.dailyIdeas).toContain("最新待串联的核心冲突点");
+
+    // Explicit writingMode: "outline" is preserved
+    const outlineSrc = join(root, "works", "显式大纲书", "source");
+    mkdirSync(join(outlineSrc, "chapters"), { recursive: true });
+    writeFileSync(
+      join(outlineSrc, "book.json"),
+      JSON.stringify({ id: "显式大纲书", title: "显式大纲书", genre: "历史架空", writingMode: "outline" }),
+    );
+    writeFileSync(join(outlineSrc, "chapters", "0001_开篇.md"), "# 第1章 开篇\n\n开篇大戏。");
+    const outlineCh = loadInkosChapter({ inkosDir: root, bookId: "显式大纲书", chapterNumber: 1 });
+    expect(outlineCh.meta.writingMode).toBe("outline");
   });
 });

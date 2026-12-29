@@ -12,6 +12,9 @@ export type ProviderName = z.infer<typeof ProviderNameSchema>;
 export const NarrativeStyleSchema = z.enum(["commercial-serial", "realistic-drama", "literary"]);
 export type NarrativeStyle = z.infer<typeof NarrativeStyleSchema>;
 
+export const WritingModeSchema = z.enum(["outline", "discovery"]);
+export type WritingMode = z.infer<typeof WritingModeSchema>;
+
 export interface ArcThresholds {
   readonly windowChapters: number;
   readonly motifChapterHitThreshold: number;
@@ -125,6 +128,7 @@ export interface ChapterMeta {
   readonly genre?: string;
   readonly platform?: string;
   readonly evalProfile?: string;
+  readonly writingMode?: WritingMode;
   readonly chapterNumber?: number;
   readonly chapterTitle: string;
   readonly sourcePath: string;
@@ -185,6 +189,7 @@ export interface BookStoryContext {
   readonly roleCards?: string;
   readonly roleRoster?: RoleRoster;
   readonly outlineDigest?: string;
+  readonly dailyIdeas?: string;
   readonly previousChapters: readonly PreviousChapterSnippet[];
 }
 
